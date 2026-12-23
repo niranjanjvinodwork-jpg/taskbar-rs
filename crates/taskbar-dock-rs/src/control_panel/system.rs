@@ -698,21 +698,80 @@ mod win_queries {
         Some(String::from_utf8_lossy(&out.stdout).to_string())
     }
 
+    fn winrt_radios_prelude() -> &'static str {
+        r#"
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+function Await($WinRtTask, $ResultType) {
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    $netTask.Result
+}
+[Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime] | Out-Null
+"#
+    }
+
+    fn read_radio_states() -> (Option<bool>, Option<bool>) {
+        let script = format!(
+            "{}\n$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])\nforeach ($r in $radios) {{ Write-Output (\"RADIO:{{0}}:{{1}}\" -f $r.Kind, $r.State) }}",
+            winrt_radios_prelude()
+        );
+        let mut wifi_on = None;
+        let mut bt_on = None;
+        if let Some(txt) = run_ps(&script) {
+            for line in txt.lines() {
+                let l = line.trim();
+                if let Some(rest) = l.strip_prefix("RADIO:") {
+                    if let Some((kind, state)) = rest.split_once(':') {
+                        let k = kind.trim().to_ascii_lowercase();
+                        let s = state.trim().to_ascii_lowercase();
+                        let is_on = s == "on";
+                        if k == "wifi" {
+                            wifi_on = Some(is_on);
+                        } else if k == "bluetooth" {
+                            bt_on = Some(is_on);
+                        }
+                    }
+                }
+            }
+        }
+        (wifi_on, bt_on)
+    }
+
+    fn set_radio_state(kind_name: &str, enabled: bool) {
+        let target = if enabled { "On" } else { "Off" };
+        let script = format!(
+            "{}\n$radios = Await ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]])\nforeach ($r in $radios) {{ if ($r.Kind.ToString() -eq '{}') {{ Await ($r.SetStateAsync([Windows.Devices.Radios.RadioState]::{})) ([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null }} }}",
+            winrt_radios_prelude(),
+            kind_name,
+            target
+        );
+        let _ = run_ps(&script);
+    }
+
     pub fn get_brightness() -> Option<u8> {
-        let txt = run_ps("(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness | Select-Object -First 1).CurrentBrightness")?;
+        let script = r#"
+$b = (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentBrightness
+if ($null -eq $b) {
+    $b = (Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentBrightness
+}
+if ($null -ne $b) { Write-Output $b }
+"#;
+        let txt = run_ps(script)?;
         txt.trim().parse::<u8>().ok().map(|v| v.min(100))
     }
 
     pub fn set_brightness(pct: u8) {
+        let val = pct.clamp(5, 100);
         let cmd = format!(
-            "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Select-Object -First 1; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Brightness = [byte]{}; Timeout = [uint32]1 }} | Out-Null }}",
-            pct.clamp(5, 100)
+            "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Brightness = [byte]{val}; Timeout = [uint32]1 }} | Out-Null }} else {{ $w = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; if ($w) {{ $w.WmiSetBrightness(1, {val}) | Out-Null }} }}"
         );
         let _ = run_ps(&cmd);
     }
 
     pub fn read_wifi() -> (Option<bool>, Option<String>, Vec<String>) {
-        let mut wifi_on = None;
+        let (mut wifi_on, _) = read_radio_states();
         let mut ssid = None;
         let mut nets = Vec::new();
 
@@ -724,10 +783,21 @@ mod win_queries {
             let text = String::from_utf8_lossy(&out.stdout);
             for line in text.lines() {
                 let l = line.trim();
-                if let Some(rest) = l.strip_prefix("State") {
+                let lower = l.to_ascii_lowercase();
+                if lower.starts_with("radio status") || lower.starts_with("software off") || lower.starts_with("hardware off") {
+                    if wifi_on.is_none() {
+                        if lower.contains("off") {
+                            wifi_on = Some(false);
+                        } else if lower.contains("on") {
+                            wifi_on = Some(true);
+                        }
+                    }
+                } else if let Some(rest) = l.strip_prefix("State") {
                     if let Some((_, val)) = rest.split_once(':') {
                         let v = val.trim().to_ascii_lowercase();
                         if v.contains("connected") && !v.contains("disconnected") {
+                            wifi_on = Some(true);
+                        } else if v.contains("disconnected") && wifi_on.is_none() {
                             wifi_on = Some(true);
                         }
                     }
@@ -743,23 +813,25 @@ mod win_queries {
             }
         }
 
-        if let Ok(out) = Command::new("netsh")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["wlan", "show", "networks"])
-            .output()
-        {
-            let text = String::from_utf8_lossy(&out.stdout);
-            for line in text.lines() {
-                let l = line.trim();
-                if l.starts_with("SSID ") {
-                    if let Some((_, val)) = l.split_once(':') {
-                        let name = val.trim();
-                        if !name.is_empty()
-                            && Some(name) != ssid.as_deref()
-                            && !nets.contains(&name.to_string())
-                            && nets.len() < 5
-                        {
-                            nets.push(name.to_string());
+        if wifi_on == Some(true) {
+            if let Ok(out) = Command::new("netsh")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["wlan", "show", "networks"])
+                .output()
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let l = line.trim();
+                    if l.starts_with("SSID ") {
+                        if let Some((_, val)) = l.split_once(':') {
+                            let name = val.trim();
+                            if !name.is_empty()
+                                && Some(name) != ssid.as_deref()
+                                && !nets.contains(&name.to_string())
+                                && nets.len() < 5
+                            {
+                                nets.push(name.to_string());
+                            }
                         }
                     }
                 }
@@ -770,24 +842,22 @@ mod win_queries {
     }
 
     pub fn read_bluetooth() -> (Option<bool>, Vec<String>) {
-        // Real query: only devices that are actively connected (empty when none connected!)
-        let script = r#"
+        // Use WinRT Radio API so Off/On matches Windows 11 Quick Settings exactly!
+        let (_, bt_on) = read_radio_states();
+        let mut devices = Vec::new();
+        if bt_on == Some(true) {
+            let script = r#"
 $devs = Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'OK' -and $_.FriendlyName -notmatch 'Radio|Enumerator|Adapter|LE Enumerator|Transport|Service|Profile|RFCOMM' }
-$radio = Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'Radio|Bluetooth Adapter' } | Select-Object -First 1
-if ($radio) { Write-Output ("RADIO:" + $radio.Status) }
 foreach ($d in $devs) { Write-Output ("DEV:" + $d.FriendlyName) }
 "#;
-        let mut bt_on = None;
-        let mut devices = Vec::new();
-        if let Some(txt) = run_ps(script) {
-            for line in txt.lines() {
-                let l = line.trim();
-                if let Some(st) = l.strip_prefix("RADIO:") {
-                    bt_on = Some(st.eq_ignore_ascii_case("OK"));
-                } else if let Some(name) = l.strip_prefix("DEV:") {
-                    let n = name.trim();
-                    if !n.is_empty() && !devices.contains(&n.to_string()) {
-                        devices.push(n.to_string());
+            if let Some(txt) = run_ps(script) {
+                for line in txt.lines() {
+                    let l = line.trim();
+                    if let Some(name) = l.strip_prefix("DEV:") {
+                        let n = name.trim();
+                        if !n.is_empty() && !devices.contains(&n.to_string()) {
+                            devices.push(n.to_string());
+                        }
                     }
                 }
             }
@@ -815,20 +885,11 @@ Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object 
     }
 
     pub fn set_wifi(enabled: bool) {
-        let action = if enabled { "enabled" } else { "disabled" };
-        let _ = Command::new("netsh")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["interface", "set", "interface", "Wi-Fi", action])
-            .output();
+        set_radio_state("WiFi", enabled);
     }
 
     pub fn set_bluetooth(enabled: bool) {
-        let verb = if enabled { "Enable-PnpDevice" } else { "Disable-PnpDevice" };
-        let script = format!(
-            "Get-PnpDevice -Class Bluetooth -ErrorAction SilentlyContinue | Where-Object {{ $_.FriendlyName -match 'Radio|Adapter' }} | {} -Confirm:$false -ErrorAction SilentlyContinue",
-            verb
-        );
-        let _ = run_ps(&script);
+        set_radio_state("Bluetooth", enabled);
     }
 }
 

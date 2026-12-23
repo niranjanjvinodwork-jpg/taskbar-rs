@@ -787,3 +787,12 @@ pub fn toggle_panel(view: View) {
         }
     }
 }
+
+/// Returns true while the integrated Control Panel RS popup is open or fading.
+pub fn is_panel_open() -> bool {
+    PANEL
+        .get()
+        .and_then(|m| m.try_lock().ok())
+        .map(|h| !matches!(h.phase, FadePhase::Hidden))
+        .unwrap_or(false)
+}

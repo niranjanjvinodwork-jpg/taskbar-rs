@@ -65,6 +65,7 @@ const HOTKEY_QUIT: i32 = 1001;
 const MENU_TOGGLE_TASKBAR: usize = 101;
 const MENU_TOGGLE_UNIFIED: usize = 102;
 const MENU_TOGGLE_STARTUP: usize = 105;
+const MENU_TOGGLE_AUTOHIDE: usize = 106;
 const MENU_REFRESH: usize = 103;
 const MENU_EXIT: usize = 104;
 
@@ -110,6 +111,9 @@ struct AppState {
     last_cursor: (i32, i32),
     last_minute: u16,
     force_redraw: bool,
+    auto_hide: bool,
+    dock_revealed: bool,
+    dock_reveal: f32,
 }
 
 impl AppState {
@@ -641,7 +645,34 @@ fn render_and_present(state: &mut AppState) {
     let st_now = unsafe { GetLocalTime() };
     let cursor_moved = (cursor.x, cursor.y) != state.last_cursor;
     let minute_changed = st_now.wMinute != state.last_minute;
-    let animating = !state.apps_anim.is_idle() || !state.tray_anim.is_idle();
+    let panel_open = crate::windows_panel::is_panel_open();
+
+    // Auto-hide: hovering at the very bottom edge wakes the dock; leaving hides it smoothly.
+    let should_reveal = if !state.auto_hide || panel_open {
+        true
+    } else if cursor.y >= state.screen_h - 6 {
+        true
+    } else if state.dock_revealed && local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0) {
+        true
+    } else {
+        false
+    };
+    state.dock_revealed = should_reveal;
+
+    let target_reveal = if should_reveal { 1.0 } else { 0.0 };
+    let prev_reveal = state.dock_reveal;
+    if (state.dock_reveal - target_reveal).abs() > 0.005 {
+        let rate = if should_reveal { 0.28 } else { 0.16 };
+        state.dock_reveal += (target_reveal - state.dock_reveal) * rate;
+        if (state.dock_reveal - target_reveal).abs() <= 0.005 {
+            state.dock_reveal = target_reveal;
+        }
+    } else {
+        state.dock_reveal = target_reveal;
+    }
+    let reveal_animating = (state.dock_reveal - prev_reveal).abs() > 0.0005;
+
+    let animating = !state.apps_anim.is_idle() || !state.tray_anim.is_idle() || reveal_animating;
     let near_bottom = local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0);
 
     if !state.force_redraw && !minute_changed && !animating && (!cursor_moved || !near_bottom) {
@@ -985,15 +1016,17 @@ fn render_and_present(state: &mut AppState) {
             }
 
             let pt_src = POINT { x: 0, y: 0 };
+            let slide_offset = ((1.0 - state.dock_reveal) * 68.0).round() as i32;
             let pt_dst = POINT {
                 x: 0,
-                y: state.screen_h - h,
+                y: state.screen_h - h + slide_offset,
             };
             let size = SIZE { cx: w, cy: h };
+            let alpha = (state.dock_reveal.clamp(0.0, 1.0) * 255.0).round() as u8;
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let _ = UpdateLayeredWindow(
@@ -1087,8 +1120,19 @@ fn show_context_menu(hwnd: HWND) {
         } else {
             w!("Run at Startup: OFF")
         };
+        let autohide_on = STATE
+            .get()
+            .and_then(|m| m.try_lock().ok())
+            .map(|s| s.auto_hide)
+            .unwrap_or(true);
+        let autohide_label = if autohide_on {
+            w!("Auto-Hide Dock: ON")
+        } else {
+            w!("Auto-Hide Dock: OFF")
+        };
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_TASKBAR, w!("Show / Hide Native Taskbar"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_UNIFIED, w!("Toggle Unified / Split Tray Pill"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_AUTOHIDE, autohide_label);
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_STARTUP, startup_label);
         let _ = AppendMenuW(menu, MF_STRING, MENU_REFRESH, w!("Refresh Apps"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1121,6 +1165,18 @@ fn show_context_menu(hwnd: HWND) {
                 if let Some(m) = STATE.get() {
                     if let Ok(mut s) = m.lock() {
                         s.settings.tray_pill.unified_pill = !s.settings.tray_pill.unified_pill;
+                        s.force_redraw = true;
+                    }
+                }
+            }
+            MENU_TOGGLE_AUTOHIDE => {
+                if let Some(m) = STATE.get() {
+                    if let Ok(mut s) = m.lock() {
+                        s.auto_hide = !s.auto_hide;
+                        if !s.auto_hide {
+                            s.dock_revealed = true;
+                        }
+                        s.force_redraw = true;
                     }
                 }
             }
@@ -1273,6 +1329,9 @@ pub fn run_windows_dock() -> Result<(), String> {
         last_cursor: (-1, -1),
         last_minute: 99,
         force_redraw: true,
+        auto_hide: true,
+        dock_revealed: true,
+        dock_reveal: 1.0,
     };
 
     refresh_entries(&mut initial_state);
