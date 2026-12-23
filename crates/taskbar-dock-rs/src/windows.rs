@@ -95,7 +95,7 @@ struct AppState {
     settings: DockSettings,
     screen_w: i32,
     screen_h: i32,
-    overlay_hwnd: HWND,
+    overlay_hwnd: isize,
     native_taskbar_hidden: bool,
     entries: Vec<DockEntry>,
     icon_cache: HashMap<String, IconBitmap>,
@@ -106,6 +106,12 @@ struct AppState {
     nc_rect: (f32, f32, f32, f32),
     canvas: Canvas,
     hovered_tooltip: Option<(String, f32, f32)>,
+}
+
+impl AppState {
+    fn overlay_hwnd(&self) -> HWND {
+        HWND(self.overlay_hwnd as *mut c_void)
+    }
 }
 
 static STATE: OnceLock<Mutex<AppState>> = OnceLock::new();
@@ -960,7 +966,7 @@ fn render_and_present(state: &mut AppState) {
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let _ = UpdateLayeredWindow(
-                state.overlay_hwnd,
+                state.overlay_hwnd(),
                 None,
                 Some(&pt_dst),
                 Some(&size),
@@ -1196,7 +1202,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         settings: DockSettings::default(),
         screen_w,
         screen_h,
-        overlay_hwnd: hwnd,
+        overlay_hwnd: hwnd.0 as isize,
         native_taskbar_hidden: true,
         entries: Vec::new(),
         icon_cache: HashMap::new(),
