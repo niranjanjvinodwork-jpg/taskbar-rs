@@ -146,7 +146,6 @@ impl DockDib {
                 0,
                 0,
                 0,
-                0,
                 CLEARTYPE_QUALITY.0 as u32,
                 0,
                 w!("Segoe UI"),
@@ -1123,8 +1122,8 @@ fn render_and_present(state: &mut AppState) {
             .all(|(a, b)| a.id == b.id);
     if same_ids {
         for (i, item) in state.apps_anim.items.iter_mut().enumerate() {
-            item.anchor_main = (apps_base_x + pad_x + (i as f32 + 0.5) * BASE_ITEM_SLOT) as f64;
-            item.size_main = BASE_ITEM_SLOT as f64;
+            item.original_anchor = (apps_base_x + pad_x + (i as f32 + 0.5) * BASE_ITEM_SLOT) as f64;
+            item.size = BASE_ITEM_SLOT as f64;
         }
     } else {
         let mut new_items = Vec::with_capacity(count);
@@ -1264,10 +1263,10 @@ fn render_and_present(state: &mut AppState) {
     let tray_base_w = (nc_base_x + nc_w + 8.0) - tray_base_x;
 
     if state.tray_anim.items.len() == 2 {
-        state.tray_anim.items[0].anchor_main = (cc_base_x + cc_w * 0.5) as f64;
-        state.tray_anim.items[0].size_main = cc_w as f64;
-        state.tray_anim.items[1].anchor_main = (nc_base_x + nc_w * 0.5) as f64;
-        state.tray_anim.items[1].size_main = nc_w as f64;
+        state.tray_anim.items[0].original_anchor = (cc_base_x + cc_w * 0.5) as f64;
+        state.tray_anim.items[0].size = cc_w as f64;
+        state.tray_anim.items[1].original_anchor = (nc_base_x + nc_w * 0.5) as f64;
+        state.tray_anim.items[1].size = nc_w as f64;
     } else {
         state.tray_anim.items = vec![
             TaskbarItem::new(9001, ButtonKind::ControlCenter, (cc_base_x + cc_w * 0.5) as f64, cc_w as f64, true),
