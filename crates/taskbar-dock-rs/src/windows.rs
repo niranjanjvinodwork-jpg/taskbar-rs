@@ -73,11 +73,21 @@ const MENU_TOGGLE_AUTOHIDE: usize = 106;
 const MENU_REFRESH: usize = 103;
 const MENU_EXIT: usize = 104;
 
-const OVERLAY_HEIGHT: i32 = 136;
-const PILL_HEIGHT: f32 = 54.0;
+const OVERLAY_HEIGHT: i32 = 214;
+const PILL_HEIGHT: f32 = 60.0;
 const PILL_BOTTOM_MARGIN: f32 = 8.0;
-const BASE_ICON_SIZE: f32 = 36.0;
-const BASE_ITEM_SLOT: f32 = 46.0;
+const BASE_ICON_SIZE: f32 = 38.0;
+const BASE_ITEM_SLOT: f32 = 48.0;
+
+#[derive(Clone)]
+struct PreviewCard {
+    title: String,
+    subtitle: &'static str,
+    is_active: bool,
+    cx: f32,
+    bottom_y: f32,
+    icon: Option<IconBitmap>,
+}
 
 #[derive(Clone)]
 enum EntryAction {
@@ -115,6 +125,7 @@ struct DockDib {
     font_time: isize,
     font_date: isize,
     font_tooltip: isize,
+    font_preview_sub: isize,
 }
 
 impl DockDib {
@@ -129,6 +140,7 @@ impl DockDib {
             font_time: 0,
             font_date: 0,
             font_tooltip: 0,
+            font_preview_sub: 0,
         }
     }
 
@@ -195,13 +207,16 @@ impl DockDib {
             self.width = w;
             self.height = h;
             if self.font_time == 0 {
-                self.font_time = Self::make_font(20, true);
+                self.font_time = Self::make_font(24, true);
             }
             if self.font_date == 0 {
-                self.font_date = Self::make_font(17, false);
+                self.font_date = Self::make_font(19, false);
             }
             if self.font_tooltip == 0 {
-                self.font_tooltip = Self::make_font(18, true);
+                self.font_tooltip = Self::make_font(20, true);
+            }
+            if self.font_preview_sub == 0 {
+                self.font_preview_sub = Self::make_font(14, false);
             }
             true
         }
@@ -235,7 +250,12 @@ impl Drop for DockDib {
     fn drop(&mut self) {
         self.release_surface();
         unsafe {
-            for f in [self.font_time, self.font_date, self.font_tooltip] {
+            for f in [
+                self.font_time,
+                self.font_date,
+                self.font_tooltip,
+                self.font_preview_sub,
+            ] {
                 if f != 0 {
                     let _ = DeleteObject(HFONT(f as *mut c_void));
                 }
@@ -261,6 +281,7 @@ struct AppState {
     canvas: Canvas,
     dib: DockDib,
     hovered_tooltip: Option<(String, f32, f32)>,
+    hovered_preview: Option<PreviewCard>,
     last_cursor: (i32, i32),
     last_minute: u16,
     force_redraw: bool,
@@ -1182,6 +1203,7 @@ fn render_and_present(state: &mut AppState) {
 
     // 3. Draw every app icon with exact Windows 11 native bitmap & macOS lift!
     state.hovered_tooltip = None;
+    state.hovered_preview = None;
     for (i, entry) in state.entries.iter_mut().enumerate() {
         let tr = state.apps_anim.items[i].transform;
         let scale = (tr.wave_scale * tr.bounce_scale) as f32;
@@ -1198,12 +1220,12 @@ fn render_and_present(state: &mut AppState) {
         // Soft hover spotlight directly behind the hovered icon inside the bar.
         if over_apps && state.apps_anim.closest_index == Some(i) {
             state.canvas.draw_rounded_rect(
-                cx - 21.0,
+                cx - 22.0,
                 pill_top + 6.0,
-                42.0,
+                44.0,
                 PILL_HEIGHT - 12.0,
                 11.0,
-                (255, 255, 255, 32),
+                (255, 255, 255, 34),
             );
         }
 
@@ -1221,11 +1243,11 @@ fn render_and_present(state: &mut AppState) {
 
         // Running / focused indicator dot beneath icon inside the pill.
         if entry.is_running {
-            let ind_w = if entry.is_active { 14.0 } else { 5.0 };
+            let ind_w = if entry.is_active { 16.0 } else { 6.0 };
             let ind_color = if entry.is_active {
                 (96, 205, 255, 255)
             } else {
-                (226, 232, 240, 170)
+                (226, 232, 240, 175)
             };
             state.canvas.draw_rounded_rect(
                 cx - ind_w * 0.5,
@@ -1238,19 +1260,34 @@ fn render_and_present(state: &mut AppState) {
         }
 
         if over_apps && state.apps_anim.closest_index == Some(i) {
-            let label = if entry.label.chars().count() > 28 {
-                let s: String = entry.label.chars().take(27).collect();
+            let label = if entry.label.chars().count() > 26 {
+                let s: String = entry.label.chars().take(25).collect();
                 format!("{s}…")
             } else {
                 entry.label.clone()
             };
-            state.hovered_tooltip = Some((label, cx, draw_y - 10.0));
+            if matches!(entry.action, EntryAction::Window { .. }) {
+                state.hovered_preview = Some(PreviewCard {
+                    title: label,
+                    subtitle: if entry.is_active {
+                        "Active • Click to minimize"
+                    } else {
+                        "Running • Click to focus"
+                    },
+                    is_active: entry.is_active,
+                    cx,
+                    bottom_y: pill_top - 14.0,
+                    icon: entry.icon.clone(),
+                });
+            } else {
+                state.hovered_tooltip = Some((label, cx, draw_y - 12.0));
+            }
         }
     }
 
     // 4. Bottom-right Control Center & Notification Center Pill.
-    let cc_w = 88.0f32;
-    let nc_w = 136.0f32;
+    let cc_w = 112.0f32;
+    let nc_w = 156.0f32;
     let tray_gap = if state.settings.tray_pill.unified_pill {
         1.0
     } else {
@@ -1381,34 +1418,99 @@ fn render_and_present(state: &mut AppState) {
     let charging = power.ACLineStatus == 1;
     let cc_lift = (cc_scale - 1.0) * 10.0;
     let cc_cy = pill_top + PILL_HEIGHT * 0.5 - cc_lift;
-    let white = (241, 245, 249, 245);
-    state.canvas.draw_wifi_icon(cc_base_x + 20.0, cc_cy, 15.0, white);
-    state.canvas.draw_volume_icon(cc_base_x + 36.0, cc_cy - 7.0, 14.0, white);
-    state.canvas.draw_battery_icon(cc_base_x + 56.0, cc_cy - 6.0, 20.0, 12.0, bat_pct, charging);
+    let white = (241, 245, 249, 248);
+    state.canvas.draw_wifi_icon(cc_base_x + 24.0, cc_cy, 19.0, white);
+    state.canvas.draw_volume_icon(cc_base_x + 46.0, cc_cy - 9.0, 18.0, white);
+    state.canvas.draw_battery_icon(cc_base_x + 73.0, cc_cy - 7.5, 26.0, 15.0, bat_pct, charging);
 
     // Draw Bell icon for Notification Center.
     let nc_lift = (nc_scale - 1.0) * 10.0;
     let nc_cy = pill_top + PILL_HEIGHT * 0.5 - nc_lift;
-    state.canvas.draw_bell_icon(nc_base_x + nc_w - 16.0, nc_cy, 15.0, white);
+    state.canvas.draw_bell_icon(nc_base_x + nc_w - 20.0, nc_cy, 18.0, white);
 
-    // Draw tooltip background pill BEFORE blitting text via GDI DIB.
-    let tooltip_box = state.hovered_tooltip.as_ref().map(|(label, cx, top_y)| {
-        let tw = (label.chars().count() as f32 * 8.6 + 26.0).clamp(76.0, 340.0);
-        let th = 32.0f32;
-        let tx = (cx - tw * 0.5).clamp(6.0, w as f32 - tw - 6.0);
-        let ty = (top_y - th).max(4.0);
-        state.canvas.draw_pill_shadow(tx, ty, tw, th, 9.0, 5.0);
+    // Draw frosted-glass tab preview card for hovered running app windows.
+    let preview_box = state.hovered_preview.as_ref().map(|card| {
+        let pw = 256.0f32;
+        let ph = 118.0f32;
+        let px = (card.cx - pw * 0.5).clamp(8.0, w as f32 - pw - 8.0);
+        let py = (card.bottom_y - ph).max(6.0);
+        // Outer glass card matching the dock's frosted theme.
+        state.canvas.draw_pill_shadow(px, py, pw, ph, 14.0, 9.0);
         state.canvas.draw_glass_pill(
-            tx,
-            ty,
-            tw,
-            th,
-            9.0,
-            (22, 26, 36, 236),
-            (255, 255, 255, 76),
+            px,
+            py,
+            pw,
+            ph,
+            14.0,
+            (22, 26, 36, 238),
+            (115, 208, 255, 118),
         );
-        (label.clone(), tx as i32, ty as i32, tw as i32, th as i32)
+        // Header mini icon & active status dot.
+        if let Some(ref bmp) = card.icon {
+            state.canvas.blit_icon_bilinear(bmp, px + 12.0, py + 9.0, 18.0, 18.0);
+        }
+        let dot_col = if card.is_active {
+            (96, 205, 255, 255)
+        } else {
+            (148, 163, 184, 190)
+        };
+        state.canvas.draw_rounded_rect(px + pw - 18.0, py + 14.0, 7.0, 7.0, 3.5, dot_col);
+        // Inner miniature window surface.
+        let ix = px + 10.0;
+        let iy = py + 34.0;
+        let iw = pw - 20.0;
+        let ih = ph - 44.0;
+        state.canvas.draw_glass_pill(
+            ix,
+            iy,
+            iw,
+            ih,
+            10.0,
+            (14, 18, 28, 224),
+            (255, 255, 255, 38),
+        );
+        // Mock subtle window controls (top-right dots inside miniature preview).
+        state.canvas.draw_rounded_rect(ix + iw - 42.0, iy + 8.0, 6.0, 6.0, 3.0, (255, 255, 255, 55));
+        state.canvas.draw_rounded_rect(ix + iw - 30.0, iy + 8.0, 6.0, 6.0, 3.0, (255, 255, 255, 55));
+        state.canvas.draw_rounded_rect(ix + iw - 18.0, iy + 8.0, 6.0, 6.0, 3.0, (248, 113, 113, 145));
+        // Centered large native app icon inside preview body.
+        if let Some(ref bmp) = card.icon {
+            state
+                .canvas
+                .blit_icon_bilinear(bmp, ix + iw * 0.5 - 20.0, iy + 8.0, 40.0, 40.0);
+        }
+        (
+            card.title.clone(),
+            card.subtitle,
+            px as i32,
+            py as i32,
+            pw as i32,
+            ph as i32,
+        )
     });
+
+    // Draw tooltip background pill (for pinned non-running apps, Start, and tray pills).
+    let tooltip_box = if preview_box.is_none() {
+        state.hovered_tooltip.as_ref().map(|(label, cx, top_y)| {
+            let tw = (label.chars().count() as f32 * 9.6 + 30.0).clamp(88.0, 380.0);
+            let th = 36.0f32;
+            let tx = (cx - tw * 0.5).clamp(6.0, w as f32 - tw - 6.0);
+            let ty = (top_y - th).max(4.0);
+            state.canvas.draw_pill_shadow(tx, ty, tw, th, 10.0, 6.0);
+            state.canvas.draw_glass_pill(
+                tx,
+                ty,
+                tw,
+                th,
+                10.0,
+                (22, 26, 36, 238),
+                (115, 208, 255, 90),
+            );
+            (label.clone(), tx as i32, ty as i32, tw as i32, th as i32)
+        })
+    } else {
+        None
+    };
 
     // 5. Reuse persistent 32-bit DIBSection + cached fonts, fix alpha only on text rects, and present.
     if !state.dib.ensure_size(w, h) || state.dib.bits == 0 {
@@ -1424,8 +1526,8 @@ fn render_and_present(state: &mut AppState) {
         let time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
         let date_str = format!("{:02}-{:02}-{:04}", st.wDay, st.wMonth, st.wYear);
         let text_x = nc_base_x as i32 + 4;
-        let text_w = nc_w as i32 - 34;
-        let text_y = (nc_cy - 21.0) as i32;
+        let text_w = nc_w as i32 - 42;
+        let text_y = (nc_cy - 24.0) as i32;
         draw_text_cached(
             hdc_mem,
             state.dib.font_time,
@@ -1433,7 +1535,7 @@ fn render_and_present(state: &mut AppState) {
             text_x,
             text_y,
             text_w,
-            22,
+            25,
             0x00F8FAFC,
             (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
         );
@@ -1442,9 +1544,9 @@ fn render_and_present(state: &mut AppState) {
             state.dib.font_date,
             &date_str,
             text_x,
-            text_y + 21,
+            text_y + 24,
             text_w,
-            19,
+            21,
             0x00CBD5E1,
             (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
         );
@@ -1457,9 +1559,36 @@ fn render_and_present(state: &mut AppState) {
             h,
             text_x - 2,
             text_y - 2,
-            text_w + 6,
-            46,
+            text_w + 8,
+            52,
         );
+
+        // Draw tab preview card title + subtitle.
+        if let Some((title, subtitle, px, py, pw, ph)) = preview_box {
+            draw_text_cached(
+                hdc_mem,
+                state.dib.font_tooltip,
+                &title,
+                px + 36,
+                py + 5,
+                pw - 60,
+                25,
+                0x00F8FAFC,
+                (DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
+            );
+            draw_text_cached(
+                hdc_mem,
+                state.dib.font_preview_sub,
+                subtitle,
+                px + 12,
+                py + ph - 32,
+                pw - 24,
+                19,
+                0x00CBD5E1,
+                (DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
+            );
+            fix_alpha_rect(dst, &state.canvas.pixels, w, h, px - 2, py - 2, pw + 4, ph + 4);
+        }
 
         // Draw tooltip label centered and fix alpha only inside tooltip rect.
         if let Some((label, tx, ty, tw, th)) = tooltip_box {
@@ -1787,6 +1916,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         canvas: Canvas::new(screen_w as u32, OVERLAY_HEIGHT as u32),
         dib: DockDib::new(),
         hovered_tooltip: None,
+        hovered_preview: None,
         last_cursor: (-1, -1),
         last_minute: 99,
         force_redraw: true,

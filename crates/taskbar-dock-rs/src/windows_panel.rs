@@ -38,15 +38,17 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_PANEL_TICK: usize = 201;
 const WA_INACTIVE: usize = 0;
 
-const OPEN_ANIM_MS: f32 = 180.0;
-const CLOSE_ANIM_MS: f32 = 130.0;
-const SLIDE_OPEN_PX: f32 = 18.0;
-const SLIDE_CLOSE_PX: f32 = 12.0;
+const OPEN_ANIM_MS: f32 = 220.0;
+const CLOSE_ANIM_MS: f32 = 150.0;
+const SLIDE_OPEN_PX: f32 = 22.0;
+const SLIDE_CLOSE_PX: f32 = 14.0;
+const PANEL_TIMER_FAST_MS: u32 = 16; // 60 FPS during transitions & hover glides
+const PANEL_TIMER_IDLE_MS: u32 = 160; // ~6 Hz low-power sync while open & idle
 
 #[inline]
-fn ease_out_cubic(t: f32) -> f32 {
+fn ease_out_quint(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
+    1.0 - (1.0 - t).powi(5)
 }
 
 /// Reusable 32-bit premultiplied BGRA DIB section so frames never allocate GDI objects.
@@ -211,11 +213,26 @@ struct PanelHost {
     state: AppState,
     last_telemetry_at: Instant,
     last_open_at: Instant,
+    timer_fast: bool,
 }
 
 impl PanelHost {
     fn hwnd(&self) -> HWND {
         HWND(self.hwnd as *mut c_void)
+    }
+
+    fn set_timer_fast(&mut self, fast: bool) {
+        if self.timer_fast != fast {
+            self.timer_fast = fast;
+            let ms = if fast {
+                PANEL_TIMER_FAST_MS
+            } else {
+                PANEL_TIMER_IDLE_MS
+            };
+            unsafe {
+                let _ = SetTimer(self.hwnd(), TIMER_PANEL_TICK, ms, None);
+            }
+        }
     }
 
     fn is_dragging(&self) -> bool {
@@ -442,6 +459,7 @@ impl PanelHost {
         self.phase = FadePhase::Closing;
         self.phase_start = Instant::now();
         self.state.hovered = HoverId::None;
+        self.set_timer_fast(true);
     }
 }
 
@@ -477,6 +495,7 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if next_hover != host.state.hovered {
                             host.state.hovered = next_hover;
                             host.dirty_content = true;
+                            host.set_timer_fast(true);
                             let (sw, sh) = screen_size();
                             host.present(sw, sh);
                         }
@@ -503,6 +522,7 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if host.state.hovered != HoverId::None {
                         host.state.hovered = HoverId::None;
                         host.dirty_content = true;
+                        host.set_timer_fast(true);
                         let (sw, sh) = screen_size();
                         host.present(sw, sh);
                     }
@@ -518,6 +538,7 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let lx = px / host.scale;
                     let ly = py / host.scale;
                     host.handle_click(lx, ly);
+                    host.set_timer_fast(true);
                     let (sw, sh) = screen_size();
                     host.present(sw, sh);
                 }
@@ -630,7 +651,7 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             FadePhase::Opening => {
                                 let t = now.duration_since(host.phase_start).as_secs_f32() * 1000.0
                                     / OPEN_ANIM_MS;
-                                host.progress = ease_out_cubic(t);
+                                host.progress = ease_out_quint(t);
                                 if t >= 1.0 {
                                     host.progress = 1.0;
                                     host.phase = FadePhase::Open;
@@ -647,10 +668,11 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             FadePhase::Closing => {
                                 let t = now.duration_since(host.phase_start).as_secs_f32() * 1000.0
                                     / CLOSE_ANIM_MS;
-                                host.progress = 1.0 - ease_out_cubic(t);
+                                host.progress = 1.0 - ease_out_quint(t);
                                 if t >= 1.0 {
                                     host.progress = 0.0;
                                     host.phase = FadePhase::Hidden;
+                                    host.timer_fast = false;
                                     // Free duplicate RGBA buffer while hidden to minimize idle RAM.
                                     host.pixmap = None;
                                     hide_hwnd = Some(host.hwnd());
@@ -670,7 +692,10 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     host.last_telemetry_at = now;
                                     redraw = true;
                                 }
-                                if host.state.tick_animations(now) || redraw {
+                                let anim_active = host.state.tick_animations(now);
+                                // Adaptive cadence: 60 FPS only during fluid transitions, ~6 Hz when settled.
+                                host.set_timer_fast(anim_active || host.is_dragging());
+                                if anim_active || redraw {
                                     host.dirty_content = true;
                                     let (sw, sh) = screen_size();
                                     host.present(sw, sh);
@@ -750,6 +775,7 @@ pub fn init_panel(screen_w: i32, screen_h: i32) {
         state: AppState::new(Some(true)),
         last_telemetry_at: Instant::now(),
         last_open_at: Instant::now(),
+        timer_fast: false,
     };
     // Lazy-allocate pixmap/DIB and start the 60 Hz timer only when the panel is opened (0% idle CPU & minimal RAM).
     let _ = PANEL.set(Mutex::new(host));
@@ -763,7 +789,7 @@ pub fn toggle_panel(view: View) {
         return;
     };
 
-    let mut show_hwnd: Option<HWND> = None;
+    let show_hwnd: HWND;
     {
         let Ok(mut host) = m.try_lock() else {
             return;
@@ -774,27 +800,28 @@ pub fn toggle_panel(view: View) {
             return;
         }
 
+        let now = Instant::now();
         host.state.set_view(view);
         host.state.hovered = HoverId::None;
+        host.state.open_at = now;
         host.dirty_content = true;
         host.pending_telemetry = true;
         host.state.trigger_background_sync();
         host.phase = FadePhase::Opening;
-        host.phase_start = Instant::now();
-        host.last_open_at = Instant::now();
+        host.phase_start = now;
+        host.last_open_at = now;
         host.progress = 0.0;
+        host.timer_fast = true;
         let (sw, sh) = screen_size();
         host.present(sw, sh);
-        show_hwnd = Some(host.hwnd());
+        show_hwnd = host.hwnd();
     }
 
     // IMPORTANT: mutex lock is dropped here so WM_ACTIVATE can never deadlock!
-    if let Some(hwnd) = show_hwnd {
-        unsafe {
-            let _ = SetTimer(hwnd, TIMER_PANEL_TICK, 16, None);
-            let _ = ShowWindow(hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(hwnd);
-        }
+    unsafe {
+        let _ = SetTimer(show_hwnd, TIMER_PANEL_TICK, PANEL_TIMER_FAST_MS, None);
+        let _ = ShowWindow(show_hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(show_hwnd);
     }
 }
 
