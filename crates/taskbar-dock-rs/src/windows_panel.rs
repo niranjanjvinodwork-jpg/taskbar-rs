@@ -693,8 +693,9 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     redraw = true;
                                 }
                                 let anim_active = host.state.tick_animations(now);
+                                let want_fast = anim_active || host.is_dragging();
                                 // Adaptive cadence: 60 FPS only during fluid transitions, ~6 Hz when settled.
-                                host.set_timer_fast(anim_active || host.is_dragging());
+                                host.set_timer_fast(want_fast);
                                 if anim_active || redraw {
                                     host.dirty_content = true;
                                     let (sw, sh) = screen_size();
