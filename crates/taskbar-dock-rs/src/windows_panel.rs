@@ -28,8 +28,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, LoadCursorW, RegisterClassExW, SetForegroundWindow, SetTimer,
-    ShowWindow, UpdateLayeredWindow, IDC_ARROW, SW_HIDE, SW_SHOW, ULW_ALPHA, WM_ACTIVATE,
+    CreateWindowExW, DefWindowProcW, KillTimer, LoadCursorW, RegisterClassExW, SetForegroundWindow,
+    SetTimer, ShowWindow, UpdateLayeredWindow, IDC_ARROW, SW_HIDE, SW_SHOW, ULW_ALPHA, WM_ACTIVATE,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -651,6 +651,8 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 if t >= 1.0 {
                                     host.progress = 0.0;
                                     host.phase = FadePhase::Hidden;
+                                    // Free duplicate RGBA buffer while hidden to minimize idle RAM.
+                                    host.pixmap = None;
                                     hide_hwnd = Some(host.hwnd());
                                 } else {
                                     let (sw, sh) = screen_size();
@@ -677,9 +679,10 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         }
                     }
                 }
-                // Always call ShowWindow outside the mutex lock!
+                // Always call ShowWindow / KillTimer outside the mutex lock!
                 if let Some(h) = hide_hwnd {
                     unsafe {
+                        let _ = KillTimer(h, TIMER_PANEL_TICK);
                         let _ = ShowWindow(h, SW_HIDE);
                     }
                 }
@@ -732,7 +735,7 @@ pub fn init_panel(screen_w: i32, screen_h: i32) {
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let scale = if dpi > 0 { dpi as f32 / 96.0 } else { 1.0 };
 
-    let mut host = PanelHost {
+    let host = PanelHost {
         hwnd: hwnd.0 as isize,
         phase: FadePhase::Hidden,
         phase_start: Instant::now(),
@@ -748,14 +751,7 @@ pub fn init_panel(screen_w: i32, screen_h: i32) {
         last_telemetry_at: Instant::now(),
         last_open_at: Instant::now(),
     };
-    // Pre-warm the tiny-skia pixmap + cached DIB once so the first click opens instantly!
-    let (sw, sh) = screen_size();
-    host.present(sw, sh);
-
-    unsafe {
-        let _ = SetTimer(hwnd, TIMER_PANEL_TICK, 16, None);
-    }
-
+    // Lazy-allocate pixmap/DIB and start the 60 Hz timer only when the panel is opened (0% idle CPU & minimal RAM).
     let _ = PANEL.set(Mutex::new(host));
 }
 
@@ -795,6 +791,7 @@ pub fn toggle_panel(view: View) {
     // IMPORTANT: mutex lock is dropped here so WM_ACTIVATE can never deadlock!
     if let Some(hwnd) = show_hwnd {
         unsafe {
+            let _ = SetTimer(hwnd, TIMER_PANEL_TICK, 16, None);
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
         }

@@ -28,7 +28,7 @@ use windows::Win32::Graphics::Gdi::{
     GetDIBits, GetObjectW, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
     BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY,
     DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_MEDIUM,
-    FW_NORMAL, HDC, HGDIOBJ, TRANSPARENT,
+    FW_NORMAL, HBITMAP, HDC, HFONT, HGDIOBJ, TRANSPARENT,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -62,6 +62,10 @@ const TIMER_FRAME: usize = 1;
 const TIMER_REFRESH_APPS: usize = 2;
 const HOTKEY_QUIT: i32 = 1001;
 
+const TIMER_FAST_MS: u32 = 16; // 60 FPS while hovering/animating
+const TIMER_IDLE_MS: u32 = 120; // ~8 Hz low-power polling when hidden/idle
+const TIMER_REFRESH_MS: u32 = 2500; // Refresh window list every 2.5s instead of 1s
+
 const MENU_TOGGLE_TASKBAR: usize = 101;
 const MENU_TOGGLE_UNIFIED: usize = 102;
 const MENU_TOGGLE_STARTUP: usize = 105;
@@ -93,6 +97,154 @@ struct DockEntry {
     hit_rect: (f32, f32, f32, f32),
 }
 
+struct CachedPinned {
+    id: u64,
+    label: String,
+    path: String,
+    icon: Option<IconBitmap>,
+}
+
+/// Reusable DIB section + cached Segoe UI fonts so dock frames allocate zero GDI objects.
+struct DockDib {
+    hdc: isize,
+    dib: isize,
+    old_obj: isize,
+    bits: usize,
+    width: i32,
+    height: i32,
+    font_time: isize,
+    font_date: isize,
+    font_tooltip: isize,
+}
+
+impl DockDib {
+    fn new() -> Self {
+        Self {
+            hdc: 0,
+            dib: 0,
+            old_obj: 0,
+            bits: 0,
+            width: 0,
+            height: 0,
+            font_time: 0,
+            font_date: 0,
+            font_tooltip: 0,
+        }
+    }
+
+    fn make_font(size: i32, bold: bool) -> isize {
+        unsafe {
+            CreateFontW(
+                size,
+                0,
+                0,
+                0,
+                if bold { FW_MEDIUM.0 as i32 } else { FW_NORMAL.0 as i32 },
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                CLEARTYPE_QUALITY.0 as u32,
+                0,
+                w!("Segoe UI"),
+            )
+            .0 as isize
+        }
+    }
+
+    fn ensure_size(&mut self, w: i32, h: i32) -> bool {
+        if self.hdc != 0 && self.dib != 0 && self.width == w && self.height == h {
+            return true;
+        }
+        self.release_surface();
+        unsafe {
+            let hdc_mem = CreateCompatibleDC(None);
+            if hdc_mem.0.is_null() {
+                return false;
+            }
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let Ok(dib) = CreateDIBSection(hdc_mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0)
+            else {
+                let _ = DeleteDC(hdc_mem);
+                return false;
+            };
+            if bits.is_null() {
+                let _ = DeleteObject(dib);
+                let _ = DeleteDC(hdc_mem);
+                return false;
+            }
+            let old = SelectObject(hdc_mem, dib);
+            self.hdc = hdc_mem.0 as isize;
+            self.dib = dib.0 as isize;
+            self.old_obj = old.0 as isize;
+            self.bits = bits as usize;
+            self.width = w;
+            self.height = h;
+            if self.font_time == 0 {
+                self.font_time = Self::make_font(20, true);
+            }
+            if self.font_date == 0 {
+                self.font_date = Self::make_font(17, false);
+            }
+            if self.font_tooltip == 0 {
+                self.font_tooltip = Self::make_font(18, true);
+            }
+            true
+        }
+    }
+
+    fn release_surface(&mut self) {
+        unsafe {
+            if self.hdc != 0 && self.old_obj != 0 {
+                let _ = SelectObject(
+                    HDC(self.hdc as *mut c_void),
+                    HGDIOBJ(self.old_obj as *mut c_void),
+                );
+            }
+            if self.dib != 0 {
+                let _ = DeleteObject(HBITMAP(self.dib as *mut c_void));
+            }
+            if self.hdc != 0 {
+                let _ = DeleteDC(HDC(self.hdc as *mut c_void));
+            }
+        }
+        self.hdc = 0;
+        self.dib = 0;
+        self.old_obj = 0;
+        self.bits = 0;
+        self.width = 0;
+        self.height = 0;
+    }
+}
+
+impl Drop for DockDib {
+    fn drop(&mut self) {
+        self.release_surface();
+        unsafe {
+            for f in [self.font_time, self.font_date, self.font_tooltip] {
+                if f != 0 {
+                    let _ = DeleteObject(HFONT(f as *mut c_void));
+                }
+            }
+        }
+    }
+}
+
 struct AppState {
     settings: DockSettings,
     screen_w: i32,
@@ -100,6 +252,7 @@ struct AppState {
     overlay_hwnd: isize,
     native_taskbar_hidden: bool,
     entries: Vec<DockEntry>,
+    pinned_cache: Option<Vec<CachedPinned>>,
     icon_cache: HashMap<String, IconBitmap>,
     apps_anim: DockAnimationState,
     tray_anim: DockAnimationState,
@@ -107,6 +260,7 @@ struct AppState {
     cc_rect: (f32, f32, f32, f32),
     nc_rect: (f32, f32, f32, f32),
     canvas: Canvas,
+    dib: DockDib,
     hovered_tooltip: Option<(String, f32, f32)>,
     last_cursor: (i32, i32),
     last_minute: u16,
@@ -114,6 +268,7 @@ struct AppState {
     auto_hide: bool,
     dock_revealed: bool,
     dock_reveal: f32,
+    timer_fast: bool,
 }
 
 impl AppState {
@@ -498,32 +653,10 @@ extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> windows::Win
     }
 }
 
-fn refresh_entries(state: &mut AppState) {
-    let fg = unsafe { GetForegroundWindow() };
-    let mut enum_data = EnumData {
-        self_hwnd: state.overlay_hwnd(),
-        windows: Vec::new(),
-    };
-    unsafe {
-        let _ = EnumWindows(
-            Some(enum_windows_proc),
-            LPARAM(&mut enum_data as *mut _ as isize),
-        );
-    }
-
-    let mut entries: Vec<DockEntry> = Vec::new();
-    entries.push(DockEntry {
-        id: 1,
-        label: "Start".to_string(),
-        action: EntryAction::StartMenu,
-        icon: None,
-        is_running: false,
-        is_active: false,
-        hit_rect: (0.0, 0.0, 0.0, 0.0),
-    });
-
-    // Discover pinned taskbar shortcuts so pinned apps always appear with exact icons.
+fn build_pinned_cache(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<CachedPinned> {
+    let mut pinned: Vec<CachedPinned> = Vec::new();
     let mut seen_keys: Vec<String> = Vec::new();
+
     if let Ok(appdata) = std::env::var("APPDATA") {
         let pinned_dir = PathBuf::from(appdata)
             .join("Microsoft")
@@ -564,24 +697,21 @@ fn refresh_entries(state: &mut AppState) {
                     .to_string();
                 let path_str = path.to_string_lossy().to_string();
                 let cache_key = format!("lnk:{}", path_str.to_lowercase());
-                let icon = if let Some(cached) = state.icon_cache.get(&cache_key) {
+                let icon = if let Some(cached) = icon_cache.get(&cache_key) {
                     Some(cached.clone())
                 } else {
                     let loaded = extract_icon_for_path(&path_str);
                     if let Some(ref bmp) = loaded {
-                        state.icon_cache.insert(cache_key.clone(), bmp.clone());
+                        icon_cache.insert(cache_key.clone(), bmp.clone());
                     }
                     loaded
                 };
                 seen_keys.push(name.to_lowercase());
-                entries.push(DockEntry {
+                pinned.push(CachedPinned {
                     id: next_id,
                     label: name,
-                    action: EntryAction::Shortcut { path: path_str },
+                    path: path_str,
                     icon,
-                    is_running: false,
-                    is_active: false,
-                    hit_rect: (0.0, 0.0, 0.0, 0.0),
                 });
                 next_id += 1;
             }
@@ -594,54 +724,46 @@ fn refresh_entries(state: &mut AppState) {
             .map(|d| format!("{d}\\explorer.exe"))
             .unwrap_or_else(|_| "C:\\Windows\\explorer.exe".to_string());
         let cache_key = format!("lnk:{}", explorer_exe.to_lowercase());
-        let icon = if let Some(cached) = state.icon_cache.get(&cache_key) {
+        let icon = if let Some(cached) = icon_cache.get(&cache_key) {
             Some(cached.clone())
         } else {
             let loaded = extract_icon_for_path(&explorer_exe);
             if let Some(ref bmp) = loaded {
-                state.icon_cache.insert(cache_key.clone(), bmp.clone());
+                icon_cache.insert(cache_key.clone(), bmp.clone());
             }
             loaded
         };
-        entries.insert(
-            1,
-            DockEntry {
+        pinned.insert(
+            0,
+            CachedPinned {
                 id: 2,
                 label: "File Explorer".to_string(),
-                action: EntryAction::Shortcut { path: explorer_exe },
+                path: explorer_exe,
                 icon,
-                is_running: false,
-                is_active: false,
-                hit_rect: (0.0, 0.0, 0.0, 0.0),
             },
         );
     }
 
     // Ensure Microsoft Store is always pinned if not already in User Pinned\TaskBar.
     if !seen_keys.iter().any(|k| k.contains("store")) {
-        let insert_at = entries.len().min(2);
+        let insert_at = pinned.len().min(1);
         let cache_key = "uri:ms-windows-store:".to_string();
-        let icon = state.icon_cache.get(&cache_key).cloned().or_else(|| {
+        let icon = icon_cache.get(&cache_key).cloned().or_else(|| {
             let loaded = extract_icon_for_path(
                 "shell:AppsFolder\\Microsoft.WindowsStore_8wekyb3d8bbwe!App",
             );
             if let Some(ref bmp) = loaded {
-                state.icon_cache.insert(cache_key.clone(), bmp.clone());
+                icon_cache.insert(cache_key.clone(), bmp.clone());
             }
             loaded
         });
-        entries.insert(
+        pinned.insert(
             insert_at,
-            DockEntry {
+            CachedPinned {
                 id: 3,
                 label: "Microsoft Store".to_string(),
-                action: EntryAction::Shortcut {
-                    path: "ms-windows-store:".to_string(),
-                },
+                path: "ms-windows-store:".to_string(),
                 icon,
-                is_running: false,
-                is_active: false,
-                hit_rect: (0.0, 0.0, 0.0, 0.0),
             },
         );
     }
@@ -664,10 +786,10 @@ fn refresh_entries(state: &mut AppState) {
             .copied();
         let cache_key = "app:dell-update-exe".to_string();
         let icon = if let Some(exe_path) = existing_exe {
-            state.icon_cache.get(&cache_key).cloned().or_else(|| {
+            icon_cache.get(&cache_key).cloned().or_else(|| {
                 let bmp = extract_icon_for_path(exe_path);
                 if let Some(ref b) = bmp {
-                    state.icon_cache.insert(cache_key.clone(), b.clone());
+                    icon_cache.insert(cache_key.clone(), b.clone());
                 }
                 bmp
             })
@@ -677,24 +799,72 @@ fn refresh_entries(state: &mut AppState) {
         let launch_target = existing_exe
             .unwrap_or(dell_uwp_candidates[0])
             .to_string();
-        let insert_at = entries.len().min(3);
-        entries.insert(
+        let insert_at = pinned.len().min(2);
+        pinned.insert(
             insert_at,
-            DockEntry {
+            CachedPinned {
                 id: 4,
                 label: "Dell Update".to_string(),
-                action: EntryAction::Shortcut {
-                    path: launch_target,
-                },
+                path: launch_target,
                 icon,
-                is_running: false,
-                is_active: false,
-                hit_rect: (0.0, 0.0, 0.0, 0.0),
             },
         );
     }
 
-    // Add all running apps (with their exact live HWND icon).
+    pinned
+}
+
+fn refresh_entries(state: &mut AppState) {
+    let fg = unsafe { GetForegroundWindow() };
+    let mut enum_data = EnumData {
+        self_hwnd: state.overlay_hwnd(),
+        windows: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM(&mut enum_data as *mut _ as isize),
+        );
+    }
+
+    if state.pinned_cache.is_none() {
+        let built = build_pinned_cache(&mut state.icon_cache);
+        state.pinned_cache = Some(built);
+    }
+
+    let pinned_len = state.pinned_cache.as_ref().map(|p| p.len()).unwrap_or(0);
+    let mut entries: Vec<DockEntry> = Vec::with_capacity(1 + pinned_len + enum_data.windows.len());
+    let mut entry_exes: Vec<String> = Vec::with_capacity(1 + pinned_len + enum_data.windows.len());
+
+    entries.push(DockEntry {
+        id: 1,
+        label: "Start".to_string(),
+        action: EntryAction::StartMenu,
+        icon: None,
+        is_running: false,
+        is_active: false,
+        hit_rect: (0.0, 0.0, 0.0, 0.0),
+    });
+    entry_exes.push(String::new());
+
+    if let Some(ref pinned_list) = state.pinned_cache {
+        for p in pinned_list {
+            entries.push(DockEntry {
+                id: p.id,
+                label: p.label.clone(),
+                action: EntryAction::Shortcut {
+                    path: p.path.clone(),
+                },
+                icon: p.icon.clone(),
+                is_running: false,
+                is_active: false,
+                hit_rect: (0.0, 0.0, 0.0, 0.0),
+            });
+            entry_exes.push(String::new());
+        }
+    }
+
+    // Add all running apps (with their exact live HWND icon), calling process_exe_path at most once per window.
     let mut next_win_id = 1000u64;
     for hwnd in enum_data.windows {
         let title = window_title(hwnd);
@@ -723,7 +893,7 @@ fn refresh_entries(state: &mut AppState) {
             exe_file,
             "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe"
         );
-        if let Some(pinned) = entries.iter_mut().find(|e| {
+        if let Some(idx) = entries.iter().position(|e| {
             if !matches!(e.action, EntryAction::Shortcut { .. }) || e.label.is_empty() {
                 return false;
             }
@@ -742,6 +912,7 @@ fn refresh_entries(state: &mut AppState) {
                 || title_matches
                 || (pl.contains("dell update") && exe_file.contains("dell"))
         }) {
+            let pinned = &mut entries[idx];
             pinned.action = EntryAction::Window {
                 hwnd: hwnd.0 as isize,
             };
@@ -754,48 +925,27 @@ fn refresh_entries(state: &mut AppState) {
                     pinned.icon = icon;
                 }
             }
+            entry_exes[idx] = lower_exe;
             continue;
         }
 
-        // Skip duplicates for the same non-UWP exe (never collapse separate Store/UWP apps
-        // that share ApplicationFrameHost.exe).
+        // Skip duplicates for the same non-UWP exe (O(N) compare, zero extra syscalls).
         let is_uwp_host = lower_exe.ends_with("applicationframehost.exe");
-        let is_dup = entries.iter().any(|e| match e.action {
-            EntryAction::Window { hwnd: h } => {
-                if is_uwp_host {
+        let dup_idx = entries.iter().enumerate().position(|(i, e)| {
+            matches!(e.action, EntryAction::Window { .. })
+                && if is_uwp_host {
                     e.label.eq_ignore_ascii_case(&title)
                 } else {
-                    !lower_exe.is_empty()
-                        && process_exe_path(HWND(h as *mut c_void))
-                            .as_deref()
-                            .map(|p| p.eq_ignore_ascii_case(exe.as_deref().unwrap_or("")))
-                            == Some(true)
+                    !lower_exe.is_empty() && entry_exes[i] == lower_exe
                 }
-            }
-            _ => false,
         });
-        if is_dup {
-            if let Some(existing) = entries.iter_mut().find(|e| match e.action {
-                EntryAction::Window { hwnd: h } => {
-                    if is_uwp_host {
-                        e.label.eq_ignore_ascii_case(&title)
-                    } else {
-                        !lower_exe.is_empty()
-                            && process_exe_path(HWND(h as *mut c_void))
-                                .as_deref()
-                                .map(|p| p.eq_ignore_ascii_case(exe.as_deref().unwrap_or("")))
-                                == Some(true)
-                    }
-                }
-                _ => false,
-            }) {
-                if hwnd == fg {
-                    existing.is_active = true;
-                    existing.action = EntryAction::Window {
-                        hwnd: hwnd.0 as isize,
-                    };
-                    existing.label = title;
-                }
+        if let Some(i) = dup_idx {
+            if hwnd == fg {
+                entries[i].is_active = true;
+                entries[i].action = EntryAction::Window {
+                    hwnd: hwnd.0 as isize,
+                };
+                entries[i].label = title;
             }
             continue;
         }
@@ -811,42 +961,29 @@ fn refresh_entries(state: &mut AppState) {
             is_active: hwnd == fg,
             hit_rect: (0.0, 0.0, 0.0, 0.0),
         });
+        entry_exes.push(lower_exe);
         next_win_id += 1;
     }
 
     state.entries = entries;
 }
 
-fn draw_text_on_dib(
+fn draw_text_cached(
     hdc: HDC,
+    font_raw: isize,
     text: &str,
     x: i32,
     y: i32,
     w: i32,
     h: i32,
-    font_size: i32,
-    bold: bool,
     color_rgb: u32,
     flags: u32,
 ) {
+    if font_raw == 0 {
+        return;
+    }
     unsafe {
-        let font = CreateFontW(
-            font_size,
-            0,
-            0,
-            0,
-            if bold { FW_MEDIUM.0 as i32 } else { FW_NORMAL.0 as i32 },
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            CLEARTYPE_QUALITY.0 as u32,
-            0,
-            w!("Segoe UI"),
-        );
-        let old = SelectObject(hdc, font);
+        let old = SelectObject(hdc, HFONT(font_raw as *mut c_void));
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, COLORREF(color_rgb));
         let mut rect = RECT {
@@ -864,7 +1001,47 @@ fn draw_text_on_dib(
             windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(flags),
         );
         let _ = SelectObject(hdc, old);
-        let _ = DeleteObject(font);
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn fix_alpha_rect(
+    dst: &mut [u32],
+    src: &[u32],
+    stride: i32,
+    height: i32,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
+) {
+    let x0 = rx.max(0);
+    let y0 = ry.max(0);
+    let x1 = (rx + rw).min(stride);
+    let y1 = (ry + rh).min(height);
+    for y in y0..y1 {
+        let row = (y as usize) * (stride as usize);
+        for x in x0..x1 {
+            let idx = row + (x as usize);
+            if dst[idx] != src[idx] {
+                dst[idx] |= 0xFF00_0000;
+            }
+        }
+    }
+}
+
+fn update_frame_timer(state: &mut AppState, want_fast: bool) {
+    if state.timer_fast != want_fast {
+        state.timer_fast = want_fast;
+        let interval = if want_fast {
+            TIMER_FAST_MS
+        } else {
+            TIMER_IDLE_MS
+        };
+        unsafe {
+            let _ = SetTimer(state.overlay_hwnd(), TIMER_FRAME, interval, None);
+        }
     }
 }
 
@@ -910,6 +1087,9 @@ fn render_and_present(state: &mut AppState) {
     let animating = !state.apps_anim.is_idle() || !state.tray_anim.is_idle() || reveal_animating;
     let near_bottom = local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0);
 
+    // Adaptive timer: 60 FPS while hovering/animating, ~8 Hz low-power mode when idle/hidden.
+    update_frame_timer(state, animating || (near_bottom && state.dock_revealed));
+
     if !state.force_redraw && !minute_changed && !animating && (!cursor_moved || !near_bottom) {
         state.last_cursor = (cursor.x, cursor.y);
         return;
@@ -917,6 +1097,10 @@ fn render_and_present(state: &mut AppState) {
     state.last_cursor = (cursor.x, cursor.y);
     state.last_minute = st_now.wMinute;
     state.force_redraw = false;
+
+    if state.dock_reveal <= 0.001 && !reveal_animating {
+        return;
+    }
 
     state.canvas.resize(w as u32, h as u32);
     state.canvas.clear();
@@ -929,18 +1113,33 @@ fn render_and_present(state: &mut AppState) {
     let apps_base_w = (count as f32 * BASE_ITEM_SLOT) + pad_x * 2.0;
     let apps_base_x = (w as f32 - apps_base_w) * 0.5;
 
-    // Rebuild animation items preserving existing wave state.
-    let mut new_items = Vec::with_capacity(count);
-    for (i, entry) in state.entries.iter().enumerate() {
-        let anchor = (apps_base_x + pad_x + (i as f32 + 0.5) * BASE_ITEM_SLOT) as f64;
-        let mut item = TaskbarItem::new(entry.id, ButtonKind::App, anchor, BASE_ITEM_SLOT as f64, true);
-        if let Some(prev) = state.apps_anim.items.iter().find(|p| p.id == entry.id) {
-            item.wave_scale = prev.wave_scale;
-            item.wave_translate_main = prev.wave_translate_main;
+    // Update animation items in-place when layout matches to avoid per-frame Vec allocations.
+    let same_ids = state.apps_anim.items.len() == count
+        && state
+            .apps_anim
+            .items
+            .iter()
+            .zip(state.entries.iter())
+            .all(|(a, b)| a.id == b.id);
+    if same_ids {
+        for (i, item) in state.apps_anim.items.iter_mut().enumerate() {
+            item.anchor_main = (apps_base_x + pad_x + (i as f32 + 0.5) * BASE_ITEM_SLOT) as f64;
+            item.size_main = BASE_ITEM_SLOT as f64;
         }
-        new_items.push(item);
+    } else {
+        let mut new_items = Vec::with_capacity(count);
+        for (i, entry) in state.entries.iter().enumerate() {
+            let anchor = (apps_base_x + pad_x + (i as f32 + 0.5) * BASE_ITEM_SLOT) as f64;
+            let mut item =
+                TaskbarItem::new(entry.id, ButtonKind::App, anchor, BASE_ITEM_SLOT as f64, true);
+            if let Some(prev) = state.apps_anim.items.iter().find(|p| p.id == entry.id) {
+                item.wave_scale = prev.wave_scale;
+                item.wave_translate_main = prev.wave_translate_main;
+            }
+            new_items.push(item);
+        }
+        state.apps_anim.items = new_items;
     }
-    state.apps_anim.items = new_items;
 
     let over_apps = local_y >= pill_top - 22.0
         && local_y <= h as f32
@@ -1064,10 +1263,17 @@ fn render_and_present(state: &mut AppState) {
     let tray_base_x = cc_base_x - 8.0;
     let tray_base_w = (nc_base_x + nc_w + 8.0) - tray_base_x;
 
-    state.tray_anim.items = vec![
-        TaskbarItem::new(9001, ButtonKind::ControlCenter, (cc_base_x + cc_w * 0.5) as f64, cc_w as f64, true),
-        TaskbarItem::new(9002, ButtonKind::NotificationCenter, (nc_base_x + nc_w * 0.5) as f64, nc_w as f64, true),
-    ];
+    if state.tray_anim.items.len() == 2 {
+        state.tray_anim.items[0].anchor_main = (cc_base_x + cc_w * 0.5) as f64;
+        state.tray_anim.items[0].size_main = cc_w as f64;
+        state.tray_anim.items[1].anchor_main = (nc_base_x + nc_w * 0.5) as f64;
+        state.tray_anim.items[1].size_main = nc_w as f64;
+    } else {
+        state.tray_anim.items = vec![
+            TaskbarItem::new(9001, ButtonKind::ControlCenter, (cc_base_x + cc_w * 0.5) as f64, cc_w as f64, true),
+            TaskbarItem::new(9002, ButtonKind::NotificationCenter, (nc_base_x + nc_w * 0.5) as f64, nc_w as f64, true),
+        ];
+    }
     let over_tray = local_y >= pill_top - 16.0
         && local_y <= h as f32
         && local_x >= tray_base_x - 10.0
@@ -1205,117 +1411,98 @@ fn render_and_present(state: &mut AppState) {
         (label.clone(), tx as i32, ty as i32, tw as i32, th as i32)
     });
 
-    // 5. Upload canvas to a 32-bit DIBSection, draw crisp Segoe UI clock + tooltip, and call UpdateLayeredWindow.
+    // 5. Reuse persistent 32-bit DIBSection + cached fonts, fix alpha only on text rects, and present.
+    if !state.dib.ensure_size(w, h) || state.dib.bits == 0 {
+        return;
+    }
     unsafe {
-        let hdc_mem = CreateCompatibleDC(None);
-        let bi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: w,
-                biHeight: -h, // top-down
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let Ok(dib) = CreateDIBSection(hdc_mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(hdc_mem);
-            return;
-        };
-        if !bits.is_null() {
-            let dst = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
-            dst.copy_from_slice(&state.canvas.pixels);
+        let hdc_mem = HDC(state.dib.hdc as *mut c_void);
+        let dst = std::slice::from_raw_parts_mut(state.dib.bits as *mut u32, (w * h) as usize);
+        dst.copy_from_slice(&state.canvas.pixels);
 
-            let old = SelectObject(hdc_mem, dib);
+        // Live Windows 11 time & date in Notification Center pill.
+        let st = GetLocalTime();
+        let time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
+        let date_str = format!("{:02}-{:02}-{:04}", st.wDay, st.wMonth, st.wYear);
+        let text_x = nc_base_x as i32 + 4;
+        let text_w = nc_w as i32 - 34;
+        let text_y = (nc_cy - 21.0) as i32;
+        draw_text_cached(
+            hdc_mem,
+            state.dib.font_time,
+            &time_str,
+            text_x,
+            text_y,
+            text_w,
+            22,
+            0x00F8FAFC,
+            (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
+        );
+        draw_text_cached(
+            hdc_mem,
+            state.dib.font_date,
+            &date_str,
+            text_x,
+            text_y + 21,
+            text_w,
+            19,
+            0x00CBD5E1,
+            (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
+        );
 
-            // Live Windows 11 time & date in Notification Center pill.
-            let st = GetLocalTime();
-            let time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
-            let date_str = format!("{:02}-{:02}-{:04}", st.wDay, st.wMonth, st.wYear);
-            let text_x = nc_base_x as i32 + 4;
-            let text_w = nc_w as i32 - 34;
-            let text_y = (nc_cy - 21.0) as i32;
-            draw_text_on_dib(
+        // Fix alpha strictly inside the clock/date bounding box.
+        fix_alpha_rect(
+            dst,
+            &state.canvas.pixels,
+            w,
+            h,
+            text_x - 2,
+            text_y - 2,
+            text_w + 6,
+            46,
+        );
+
+        // Draw tooltip label centered and fix alpha only inside tooltip rect.
+        if let Some((label, tx, ty, tw, th)) = tooltip_box {
+            draw_text_cached(
                 hdc_mem,
-                &time_str,
-                text_x,
-                text_y,
-                text_w,
-                22,
-                20,
-                true,
+                state.dib.font_tooltip,
+                &label,
+                tx,
+                ty,
+                tw,
+                th,
                 0x00F8FAFC,
-                (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
+                (DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
             );
-            draw_text_on_dib(
-                hdc_mem,
-                &date_str,
-                text_x,
-                text_y + 21,
-                text_w,
-                19,
-                17,
-                false,
-                0x00CBD5E1,
-                (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
-            );
-
-            // Draw tooltip label centered.
-            if let Some((label, tx, ty, tw, th)) = tooltip_box {
-                draw_text_on_dib(
-                    hdc_mem,
-                    &label,
-                    tx,
-                    ty,
-                    tw,
-                    th,
-                    18,
-                    true,
-                    0x00F8FAFC,
-                    (DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
-                );
-            }
-
-            // Ensure GDI-drawn text pixels have alpha = 255 where RGB became non-zero.
-            for (dst_px, &src_px) in dst.iter_mut().zip(state.canvas.pixels.iter()) {
-                if *dst_px != src_px {
-                    *dst_px |= 0xFF00_0000;
-                }
-            }
-
-            let pt_src = POINT { x: 0, y: 0 };
-            let slide_offset = ((1.0 - state.dock_reveal) * 68.0).round() as i32;
-            let pt_dst = POINT {
-                x: 0,
-                y: state.screen_h - h + slide_offset,
-            };
-            let size = SIZE { cx: w, cy: h };
-            let alpha = (state.dock_reveal.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: alpha,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            let _ = UpdateLayeredWindow(
-                state.overlay_hwnd(),
-                None,
-                Some(&pt_dst),
-                Some(&size),
-                hdc_mem,
-                Some(&pt_src),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
-
-            let _ = SelectObject(hdc_mem, old);
+            fix_alpha_rect(dst, &state.canvas.pixels, w, h, tx - 2, ty - 2, tw + 4, th + 4);
         }
-        let _ = DeleteObject(dib);
-        let _ = DeleteDC(hdc_mem);
+
+        let pt_src = POINT { x: 0, y: 0 };
+        let slide_offset = ((1.0 - state.dock_reveal) * 68.0).round() as i32;
+        let pt_dst = POINT {
+            x: 0,
+            y: state.screen_h - h + slide_offset,
+        };
+        let size = SIZE { cx: w, cy: h };
+        let alpha = (state.dock_reveal.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let _ = UpdateLayeredWindow(
+            state.overlay_hwnd(),
+            None,
+            Some(&pt_dst),
+            Some(&size),
+            hdc_mem,
+            Some(&pt_src),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
     }
 }
 
@@ -1458,7 +1645,9 @@ fn show_context_menu(hwnd: HWND) {
             MENU_REFRESH => {
                 if let Some(m) = STATE.get() {
                     if let Ok(mut s) = m.lock() {
+                        s.pinned_cache = None;
                         refresh_entries(&mut s);
+                        s.force_redraw = true;
                     }
                 }
             }
@@ -1589,6 +1778,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         overlay_hwnd: hwnd.0 as isize,
         native_taskbar_hidden: true,
         entries: Vec::new(),
+        pinned_cache: None,
         icon_cache: HashMap::new(),
         apps_anim: DockAnimationState::new(TaskbarEdge::Bottom),
         tray_anim: DockAnimationState::new(TaskbarEdge::Bottom),
@@ -1596,6 +1786,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         cc_rect: (0.0, 0.0, 0.0, 0.0),
         nc_rect: (0.0, 0.0, 0.0, 0.0),
         canvas: Canvas::new(screen_w as u32, OVERLAY_HEIGHT as u32),
+        dib: DockDib::new(),
         hovered_tooltip: None,
         last_cursor: (-1, -1),
         last_minute: 99,
@@ -1603,6 +1794,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         auto_hide: true,
         dock_revealed: true,
         dock_reveal: 1.0,
+        timer_fast: false,
     };
 
     refresh_entries(&mut initial_state);
@@ -1621,8 +1813,8 @@ pub fn run_windows_dock() -> Result<(), String> {
 
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetTimer(hwnd, TIMER_FRAME, 16, None);
-        let _ = SetTimer(hwnd, TIMER_REFRESH_APPS, 1000, None);
+        let _ = SetTimer(hwnd, TIMER_FRAME, TIMER_IDLE_MS, None);
+        let _ = SetTimer(hwnd, TIMER_REFRESH_APPS, TIMER_REFRESH_MS, None);
         let _ = RegisterHotKey(hwnd, HOTKEY_QUIT, MOD_CONTROL | MOD_ALT, b'Q' as u32);
 
         let mut msg = MSG::default();
