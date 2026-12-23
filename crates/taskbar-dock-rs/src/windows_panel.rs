@@ -387,6 +387,9 @@ impl PanelHost {
                 View::Notifications if idx == 99 => {
                     self.state.notifications.clear();
                 }
+                View::GlassLive if (100..108).contains(&idx) => {
+                    self.state.toggle_quick_slot(idx - 100);
+                }
                 _ => {}
             },
             HoverId::None => {}

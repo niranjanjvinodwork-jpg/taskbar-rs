@@ -1162,17 +1162,28 @@ impl Renderer {
         self.hits.push(HitTarget { rect: self.volume_slider_rect, id: HoverId::VolumeSlider });
         y += 74.0;
 
-        // 6 circular quick switches in 1 row with clear labels & hover state
-        let q_items: [(Icon, &str, usize); 6] = [
+        // Dynamic customizable quick switches row (1..=8 toggles configured in GlassLive)
+        let all_quick: [(Icon, &str, usize); 8] = [
             (Icon::DoNotDisturb, "DND", 0),
             (Icon::DarkMode, "Dark", 1),
             (Icon::KeepAwake, "Awake", 2),
             (Icon::Airplane, "Flight", 3),
             (Icon::Hotspot, "Hotspot", 4),
             (Icon::NightLight, "Night", 5),
+            (Icon::Captions, "Capt.", 6),
+            (Icon::Accessibility, "Access", 7),
         ];
-        let step = inner_w / 6.0;
-        for (i, (icon, label, idx)) in q_items.iter().enumerate() {
+        let active_slots: Vec<(Icon, &str, usize)> = state
+            .quick_slots
+            .iter()
+            .filter_map(|&id| all_quick.get(id).copied())
+            .take(8)
+            .collect();
+        let n_slots = active_slots.len().max(1);
+        let step = inner_w / n_slots as f32;
+        let btn_r = if n_slots >= 7 { 19.0 } else { 21.0 };
+        let btn_d = btn_r * 2.0;
+        for (i, (icon, label, idx)) in active_slots.iter().enumerate() {
             let cx = x0 + i as f32 * step + step * 0.5;
             let on = state.quick_state(*idx);
             let hovered = state.hovered == HoverId::Quick(*idx);
@@ -1184,11 +1195,11 @@ impl Renderer {
                 pal.card_bg
             };
             let ic = if on { pal.switch_knob } else { pal.ink };
-            self.fill_round_rect(pixmap, cx - 21.0, y, 42.0, 42.0, 21.0, with_alpha(bg, alpha), scale);
-            draw_icon(pixmap, *icon, (cx - 10.0) * scale, (y + 11.0) * scale, 20.0 * scale, with_alpha(ic, alpha));
+            self.fill_round_rect(pixmap, cx - btn_r, y, btn_d, btn_d, btn_r, with_alpha(bg, alpha), scale);
+            draw_icon(pixmap, *icon, (cx - 10.0) * scale, (y + btn_r - 10.0) * scale, 20.0 * scale, with_alpha(ic, alpha));
             let label_col = if on || hovered { pal.ink } else { pal.dim };
-            self.draw_text_center(pixmap, label, cx, y + 46.0, 10.5, on || hovered, with_alpha(label_col, alpha), scale);
-            self.hits.push(HitTarget { rect: RectF { x: cx - 26.0, y: y - 2.0, w: 52.0, h: 62.0 }, id: HoverId::Quick(*idx) });
+            self.draw_text_center(pixmap, label, cx, y + btn_d + 4.0, 10.0, on || hovered, with_alpha(label_col, alpha), scale);
+            self.hits.push(HitTarget { rect: RectF { x: cx - step * 0.48, y: y - 2.0, w: step * 0.96, h: btn_d + 20.0 }, id: HoverId::Quick(*idx) });
         }
         y += 72.0;
 
@@ -1896,9 +1907,9 @@ impl Renderer {
         y += 24.0;
 
         // 6 Theme swatches (2 columns x 3 rows)
-        let t_gap = 12.0;
+        let t_gap = 10.0;
         let tw = (inner_w - t_gap) * 0.5;
-        let th = 72.0;
+        let th = 56.0;
         for (i, theme) in GlassTheme::ALL.iter().enumerate() {
             let col = i % 2;
             let row = i / 2;
@@ -1929,7 +1940,7 @@ impl Renderer {
                     pixmap.fill_path(&path, &p, FillRule::Winding, Transform::from_scale(scale, scale), None);
                 }
                 // Accent bloom dot
-                self.fill_round_rect(pixmap, tx + tw - 42.0, ty + 14.0, 28.0, 28.0, 14.0, with_alpha(bloom, 0.9), scale);
+                self.fill_round_rect(pixmap, tx + tw - 38.0, ty + 14.0, 24.0, 24.0, 12.0, with_alpha(bloom, 0.9), scale);
                 let border_c = if active { pal.active } else { pal.glass_inner_border };
                 let bw = if active { 2.5 } else { 1.0 };
                 self.stroke_round_rect(pixmap, tx, ty, tw, th, 14.0, bw, with_alpha(border_c, alpha), scale);
@@ -1938,23 +1949,63 @@ impl Renderer {
             let label_c = if theme.is_dark() { rgba(255, 255, 255, 0.96) } else { rgba(6, 17, 29, 0.94) };
             let mode_lbl = if theme.is_dark() { "Dark glass" } else { "Light glass" };
             let sub_c = with_alpha(label_c, 0.72);
-            self.draw_text(pixmap, theme.name(), tx + 14.0, ty + 20.0, 13.5, true, with_alpha(label_c, alpha), scale);
-            self.draw_text(pixmap, mode_lbl, tx + 14.0, ty + 40.0, 11.0, false, with_alpha(sub_c, alpha), scale);
+            self.draw_text(pixmap, theme.name(), tx + 14.0, ty + 13.0, 13.0, true, with_alpha(label_c, alpha), scale);
+            self.draw_text(pixmap, mode_lbl, tx + 14.0, ty + 31.0, 10.5, false, with_alpha(sub_c, alpha), scale);
             if active {
-                draw_icon(pixmap, Icon::Check, (tx + tw - 26.0) * scale, (ty + th - 26.0) * scale, 16.0 * scale, with_alpha(label_c, alpha));
+                draw_icon(pixmap, Icon::Check, (tx + tw - 24.0) * scale, (ty + th - 22.0) * scale, 15.0 * scale, with_alpha(label_c, alpha));
             }
             self.hits.push(HitTarget { rect, id: HoverId::ThemeChoice(i) });
         }
 
-        y += 3.0 * (th + t_gap) + 8.0;
+        y += 3.0 * (th + t_gap) + 6.0;
         self.draw_divider(pixmap, x0, y, inner_w, pal, scale, alpha);
-        y += 14.0;
+        y += 12.0;
+
+        self.draw_text(pixmap, "Quick Toggles (Click to Add / Remove)", x0, y, 12.0, true, with_alpha(pal.dim, alpha), scale);
+        y += 22.0;
+
+        let all_quick: [(Icon, &str, usize); 8] = [
+            (Icon::DoNotDisturb, "DND", 0),
+            (Icon::DarkMode, "Dark", 1),
+            (Icon::KeepAwake, "Awake", 2),
+            (Icon::Airplane, "Flight", 3),
+            (Icon::Hotspot, "Hotspot", 4),
+            (Icon::NightLight, "Night", 5),
+            (Icon::Captions, "Capt.", 6),
+            (Icon::Accessibility, "Access", 7),
+        ];
+        let q_gap = 8.0;
+        let qw = (inner_w - q_gap * 3.0) / 4.0;
+        let qh = 34.0;
+        for (i, (icon, label, id)) in all_quick.iter().enumerate() {
+            let col = i % 4;
+            let row = i / 4;
+            let qx = x0 + col as f32 * (qw + q_gap);
+            let qy = y + row as f32 * (qh + q_gap);
+            let rect = RectF { x: qx, y: qy, w: qw, h: qh };
+            let enabled = state.quick_slots.contains(id);
+            let hovered = state.hovered == HoverId::SubItem(100 + *id);
+            let bg = if enabled {
+                pal.active
+            } else if hovered {
+                pal.hover_bg
+            } else {
+                pal.card_bg
+            };
+            let fg = if enabled { pal.switch_knob } else { pal.ink };
+            self.fill_round_rect(pixmap, qx, qy, qw, qh, 10.0, with_alpha(bg, alpha), scale);
+            draw_icon(pixmap, *icon, (qx + 8.0) * scale, (qy + 9.0) * scale, 16.0 * scale, with_alpha(fg, alpha));
+            self.draw_text(pixmap, label, qx + 28.0, qy + 10.0, 11.5, enabled, with_alpha(fg, alpha), scale);
+            self.hits.push(HitTarget { rect, id: HoverId::SubItem(100 + *id) });
+        }
+
+        y += 2.0 * (qh + q_gap) + 6.0;
         self.draw_text_center(
             pixmap,
             "Shortcuts: T cycle skin · 1-4 skin · D dark/light · Esc close",
             ox + PANEL_W * 0.5,
             y,
-            11.0,
+            10.5,
             false,
             with_alpha(pal.dim, alpha),
             scale,
@@ -2016,7 +2067,7 @@ impl Renderer {
     }
 
     fn measure_text(&mut self, text: &str, px_size: f32, bold: bool, scale: f32) -> f32 {
-        let size_key = (px_size * scale).round().max(1.0) as u16;
+        let size_key = (px_size * 1.14 * scale).round().max(1.0) as u16;
         let mut total = 0.0_f32;
         for ch in text.chars() {
             let entry = self.get_glyph(ch, size_key, bold);
@@ -2047,8 +2098,9 @@ impl Renderer {
         color: Color,
         scale: f32,
     ) -> f32 {
-        let size_key = (px_size * scale).round().max(1.0) as u16;
-        let baseline = (y * scale) + (px_size * scale * 0.82);
+        let scaled_px = px_size * 1.14;
+        let size_key = (scaled_px * scale).round().max(1.0) as u16;
+        let baseline = (y * scale) + (scaled_px * scale * 0.78);
         let mut pen_x = x * scale;
         let cr = color.red();
         let cg = color.green();

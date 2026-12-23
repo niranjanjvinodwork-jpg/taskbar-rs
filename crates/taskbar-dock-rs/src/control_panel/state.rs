@@ -141,6 +141,8 @@ pub struct AppState {
     pub hotspot: bool,
     pub night_light: bool,
     pub live_captions: bool,
+    /// Ordered list of quick-toggle IDs shown in the Control Center row (0..=7).
+    pub quick_slots: Vec<usize>,
 
     // Animated switch positions (0.0 = off, 1.0 = on)
     pub anim_wifi: AnimVal,
@@ -182,7 +184,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(force_dark: Option<bool>) -> Self {
         let now = Instant::now();
-        let (saved_skin, saved_theme) = load_config();
+        let (saved_skin, saved_theme, saved_slots) = load_config();
         let theme = match force_dark {
             Some(true) => {
                 if saved_theme.is_dark() {
@@ -243,6 +245,7 @@ impl AppState {
             hotspot: false,
             night_light: false,
             live_captions: false,
+            quick_slots: saved_slots,
             anim_wifi: AnimVal::new(0.0, 0.18),
             anim_bt: AnimVal::new(0.0, 0.18),
             anim_dark: AnimVal::new(if dark_mode { 1.0 } else { 0.0 }, 0.22),
@@ -377,7 +380,7 @@ impl AppState {
         if self.skin != skin {
             self.skin = skin;
             self.view_changed_at = Instant::now();
-            save_config(self.skin, self.theme);
+            save_config(self.skin, self.theme, &self.quick_slots);
         }
     }
 
@@ -385,7 +388,21 @@ impl AppState {
         self.theme = theme;
         self.dark_mode = theme.is_dark();
         self.anim_dark.set_target(if self.dark_mode { 1.0 } else { 0.0 });
-        save_config(self.skin, self.theme);
+        save_config(self.skin, self.theme, &self.quick_slots);
+    }
+
+    pub fn toggle_quick_slot(&mut self, id: usize) {
+        if id > 7 {
+            return;
+        }
+        if let Some(pos) = self.quick_slots.iter().position(|&x| x == id) {
+            if self.quick_slots.len() > 1 {
+                self.quick_slots.remove(pos);
+            }
+        } else {
+            self.quick_slots.push(id);
+        }
+        save_config(self.skin, self.theme, &self.quick_slots);
     }
 
     pub fn toggle_wifi(&mut self) {
@@ -439,6 +456,7 @@ impl AppState {
                     SystemBackend::open_live_captions();
                 }
             }
+            7 => SystemBackend::open_accessibility(),
             _ => {}
         }
     }
@@ -460,7 +478,7 @@ impl AppState {
         let clamped = val.clamp(5.0, 100.0).round();
         let changed = (self.brightness - clamped).abs() >= 1.0;
         self.brightness = clamped;
-        if changed && self.last_brightness_write.elapsed() >= Duration::from_millis(35) {
+        if changed && self.last_brightness_write.elapsed() >= Duration::from_millis(10) {
             self.last_brightness_write = Instant::now();
             SystemBackend::set_brightness(clamped as u8);
         }
@@ -506,7 +524,7 @@ impl AppState {
     pub fn sync_brightness_if_due(&mut self, now: Instant) -> bool {
         if self.dragging_brightness
             || self.dragging_dial
-            || now.duration_since(self.last_brightness_write) < Duration::from_millis(400)
+            || now.duration_since(self.last_brightness_write) < Duration::from_millis(220)
         {
             return false;
         }
@@ -581,9 +599,10 @@ fn config_path() -> Option<PathBuf> {
     }
 }
 
-fn load_config() -> (Skin, GlassTheme) {
+fn load_config() -> (Skin, GlassTheme, Vec<usize>) {
     let mut skin = Skin::Horizon;
     let mut theme = GlassTheme::Daylight;
+    let mut slots: Vec<usize> = vec![0, 1, 2, 3, 4, 5];
     if let Some(path) = config_path() {
         if let Ok(content) = std::fs::read_to_string(path) {
             for line in content.lines() {
@@ -591,19 +610,38 @@ fn load_config() -> (Skin, GlassTheme) {
                     skin = Skin::from_str(v);
                 } else if let Some(v) = line.strip_prefix("theme=") {
                     theme = GlassTheme::from_str(v);
+                } else if let Some(v) = line.strip_prefix("quick_slots=") {
+                    let parsed: Vec<usize> = v
+                        .split(',')
+                        .filter_map(|s| s.trim().parse::<usize>().ok())
+                        .filter(|&id| id <= 7)
+                        .collect();
+                    if !parsed.is_empty() {
+                        slots = parsed;
+                    }
                 }
             }
         }
     }
-    (skin, theme)
+    (skin, theme, slots)
 }
 
-fn save_config(skin: Skin, theme: GlassTheme) {
+fn save_config(skin: Skin, theme: GlassTheme, quick_slots: &[usize]) {
     if let Some(path) = config_path() {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let data = format!("skin={}\ntheme={}\n", skin.name(), theme.name());
+        let slots_str = quick_slots
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let data = format!(
+            "skin={}\ntheme={}\nquick_slots={}\n",
+            skin.name(),
+            theme.name(),
+            slots_str
+        );
         let _ = std::fs::write(path, data);
     }
 }

@@ -318,6 +318,52 @@ impl Canvas {
         }
     }
 
+    /// Draw a crisp Dell Update fallback icon (blue square with white downward arrow and gear)
+    /// used only if Windows doesn't return the native app bitmap.
+    pub fn draw_dell_update_icon(&mut self, x: f32, y: f32, size: f32) {
+        let r = (size * 0.14).max(2.0);
+        // Blue square tile
+        self.draw_rounded_rect(x, y, size, size, r, (10, 146, 240, 255));
+        let white = (255, 255, 255, 255);
+        // Downward arrow shaft (left-center)
+        let ax = x + size * 0.28;
+        let aw = size * 0.24;
+        self.draw_rounded_rect(ax, y + size * 0.18, aw, size * 0.38, 1.0, white);
+        // Downward arrow head triangle (approximated cleanly with tapered horizontal bars)
+        let head_top = y + size * 0.50;
+        let head_h = (size * 0.28).max(4.0) as i32;
+        let acx = ax + aw * 0.5;
+        for row in 0..head_h {
+            let t = row as f32 / head_h as f32;
+            let hw = size * 0.22 * (1.0 - t);
+            self.draw_rounded_rect(acx - hw, head_top + row as f32, (hw * 2.0).max(1.5), 1.5, 0.5, white);
+        }
+        // Hollow interior of shaft for crisp outline look
+        self.draw_rounded_rect(
+            ax + size * 0.045,
+            y + size * 0.225,
+            aw - size * 0.09,
+            size * 0.30,
+            0.5,
+            (10, 146, 240, 255),
+        );
+        // White gear on the right-center
+        let gcx = x + size * 0.65;
+        let gcy = y + size * 0.56;
+        let gr = size * 0.19;
+        for i in 0..8 {
+            let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+            let tx = gcx + angle.cos() * gr;
+            let ty = gcy + angle.sin() * gr;
+            let ts = size * 0.09;
+            self.draw_rounded_rect(tx - ts * 0.5, ty - ts * 0.5, ts, ts, ts * 0.3, white);
+        }
+        self.draw_rounded_rect(gcx - gr * 0.85, gcy - gr * 0.85, gr * 1.7, gr * 1.7, gr * 0.85, white);
+        // Inner hole of gear
+        let hr = gr * 0.40;
+        self.draw_rounded_rect(gcx - hr, gcy - hr, hr * 2.0, hr * 2.0, hr, (10, 146, 240, 255));
+    }
+
     /// Draw a minimal anti-aliased Wi-Fi icon for the Control Center pill.
     pub fn draw_wifi_icon(&mut self, cx: f32, cy: f32, size: f32, rgba: (u8, u8, u8, u8)) {
         // Bottom dot

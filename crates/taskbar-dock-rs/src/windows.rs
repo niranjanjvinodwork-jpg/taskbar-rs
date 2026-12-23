@@ -646,6 +646,50 @@ fn refresh_entries(state: &mut AppState) {
         );
     }
 
+    // Ensure Dell Update is always pinned right after Microsoft Store (uses native icon when found,
+    // falling back to the exact blue-arrow-and-gear vector icon).
+    if !seen_keys.iter().any(|k| k.contains("dell update") || k.contains("dellupdate")) {
+        let dell_candidates = [
+            "shell:AppsFolder\\DellInc.DellUpdate_htrsf667h5kn2!App",
+            "shell:AppsFolder\\DellInc.DellUpdateforWindowsUniversal_htrsf667h5kn2!App",
+            "C:\\Program Files (x86)\\Dell\\Update\\DellUpdate.exe",
+            "C:\\Program Files\\Dell\\Update\\DellUpdate.exe",
+            "C:\\Program Files\\Dell\\DellUpdate\\DellUpdate.exe",
+        ];
+        let cache_key = "app:dell-update".to_string();
+        let icon = state.icon_cache.get(&cache_key).cloned().or_else(|| {
+            for cand in &dell_candidates {
+                if let Some(bmp) = extract_icon_for_path(cand) {
+                    state.icon_cache.insert(cache_key.clone(), bmp.clone());
+                    return Some(bmp);
+                }
+            }
+            None
+        });
+        let launch_target = dell_candidates
+            .iter()
+            .skip(2)
+            .find(|p| std::path::Path::new(p).exists())
+            .copied()
+            .unwrap_or(dell_candidates[0])
+            .to_string();
+        let insert_at = entries.len().min(3);
+        entries.insert(
+            insert_at,
+            DockEntry {
+                id: 4,
+                label: "Dell Update".to_string(),
+                action: EntryAction::Shortcut {
+                    path: launch_target,
+                },
+                icon,
+                is_running: false,
+                is_active: false,
+                hit_rect: (0.0, 0.0, 0.0, 0.0),
+            },
+        );
+    }
+
     // Add all running apps (with their exact live HWND icon).
     let mut next_win_id = 1000u64;
     for hwnd in enum_data.windows {
@@ -942,6 +986,8 @@ fn render_and_present(state: &mut AppState) {
             state.canvas.draw_start_logo(draw_x + size * 0.10, draw_y + size * 0.10, size * 0.80);
         } else if let Some(ref bmp) = entry.icon {
             state.canvas.blit_icon_bilinear(bmp, draw_x, draw_y, size, size);
+        } else if entry.label.eq_ignore_ascii_case("Dell Update") {
+            state.canvas.draw_dell_update_icon(draw_x + size * 0.08, draw_y + size * 0.08, size * 0.84);
         } else {
             state
                 .canvas
@@ -1164,15 +1210,15 @@ fn render_and_present(state: &mut AppState) {
             let date_str = format!("{:02}-{:02}-{:04}", st.wDay, st.wMonth, st.wYear);
             let text_x = nc_base_x as i32 + 4;
             let text_w = nc_w as i32 - 30;
-            let text_y = (nc_cy - 16.0) as i32;
+            let text_y = (nc_cy - 18.0) as i32;
             draw_text_on_dib(
                 hdc_mem,
                 &time_str,
                 text_x,
                 text_y,
                 text_w,
+                18,
                 16,
-                14,
                 true,
                 0x00F8FAFC,
                 (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
@@ -1181,10 +1227,10 @@ fn render_and_present(state: &mut AppState) {
                 hdc_mem,
                 &date_str,
                 text_x,
-                text_y + 15,
+                text_y + 17,
                 text_w,
-                16,
-                12,
+                17,
+                14,
                 false,
                 0x00CBD5E1,
                 (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
@@ -1199,7 +1245,7 @@ fn render_and_present(state: &mut AppState) {
                     ty,
                     tw,
                     th,
-                    13,
+                    15,
                     true,
                     0x00F8FAFC,
                     (DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,

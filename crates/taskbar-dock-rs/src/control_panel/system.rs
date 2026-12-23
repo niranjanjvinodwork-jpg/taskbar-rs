@@ -844,7 +844,7 @@ function Await($WinRtTask, $ResultType) {
                     }
 
                     // Sleep briefly or wake immediately when the user drags the slider.
-                    if let Ok(v) = rx.recv_timeout(std::time::Duration::from_millis(350)) {
+                    if let Ok(v) = rx.recv_timeout(std::time::Duration::from_millis(120)) {
                         let mut newest = v;
                         while let Ok(more) = rx.try_recv() {
                             newest = more;
@@ -957,6 +957,39 @@ if ($active -and $null -ne $active.CurrentBrightness) {
         if ssid.is_none() && wifi_on == Some(true) {
             if let Some(p) = profile_name {
                 ssid = Some(p);
+            }
+        }
+
+        // Windows 11 24H2+ hides SSID from `netsh` when Location permission is off;
+        // `Get-NetConnectionProfile` still returns the exact connected network name!
+        if ssid.is_none() && wifi_on != Some(false) {
+            let ps_profile = r#"
+$p = Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceAlias -match 'Wi-Fi|WLAN|Wireless' -and ($_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' -or $_.IPv4Connectivity -eq 'LocalNetwork') } | Select-Object -First 1
+if (-not $p) {
+    $p = Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' } | Select-Object -First 1
+}
+if ($p -and $p.Name) { Write-Output $p.Name }
+"#;
+            if let Some(txt) = run_ps(ps_profile) {
+                let name = txt.trim();
+                if !name.is_empty() {
+                    ssid = Some(name.to_string());
+                    wifi_on = Some(true);
+                }
+            }
+        }
+
+        // Final fallback: if `netsh` explicitly saw State: connected, never show "Not connected".
+        if ssid.is_none() && wifi_on == Some(true) {
+            if let Ok(out) = Command::new("netsh")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["wlan", "show", "interfaces"])
+                .output()
+            {
+                let text = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+                if text.contains("state") && text.contains(": connected") {
+                    ssid = Some("Connected".to_string());
+                }
             }
         }
 
