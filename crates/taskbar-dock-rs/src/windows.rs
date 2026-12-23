@@ -646,32 +646,36 @@ fn refresh_entries(state: &mut AppState) {
         );
     }
 
-    // Ensure Dell Update is always pinned right after Microsoft Store (uses native icon when found,
-    // falling back to the exact blue-arrow-and-gear vector icon).
+    // Ensure Dell Update is always pinned right after Microsoft Store (uses real DellUpdate.exe icon
+    // when installed there, otherwise our crisp blue-arrow-and-gear vector icon).
     if !seen_keys.iter().any(|k| k.contains("dell update") || k.contains("dellupdate")) {
-        let dell_candidates = [
+        let dell_uwp_candidates = [
             "shell:AppsFolder\\DellInc.DellUpdate_htrsf667h5kn2!App",
             "shell:AppsFolder\\DellInc.DellUpdateforWindowsUniversal_htrsf667h5kn2!App",
+        ];
+        let dell_exe_candidates = [
             "C:\\Program Files (x86)\\Dell\\Update\\DellUpdate.exe",
             "C:\\Program Files\\Dell\\Update\\DellUpdate.exe",
             "C:\\Program Files\\Dell\\DellUpdate\\DellUpdate.exe",
         ];
-        let cache_key = "app:dell-update".to_string();
-        let icon = state.icon_cache.get(&cache_key).cloned().or_else(|| {
-            for cand in &dell_candidates {
-                if let Some(bmp) = extract_icon_for_path(cand) {
-                    state.icon_cache.insert(cache_key.clone(), bmp.clone());
-                    return Some(bmp);
-                }
-            }
-            None
-        });
-        let launch_target = dell_candidates
+        let existing_exe = dell_exe_candidates
             .iter()
-            .skip(2)
             .find(|p| std::path::Path::new(p).exists())
-            .copied()
-            .unwrap_or(dell_candidates[0])
+            .copied();
+        let cache_key = "app:dell-update-exe".to_string();
+        let icon = if let Some(exe_path) = existing_exe {
+            state.icon_cache.get(&cache_key).cloned().or_else(|| {
+                let bmp = extract_icon_for_path(exe_path);
+                if let Some(ref b) = bmp {
+                    state.icon_cache.insert(cache_key.clone(), b.clone());
+                }
+                bmp
+            })
+        } else {
+            None
+        };
+        let launch_target = existing_exe
+            .unwrap_or(dell_uwp_candidates[0])
             .to_string();
         let insert_at = entries.len().min(3);
         entries.insert(
@@ -709,23 +713,46 @@ fn refresh_entries(state: &mut AppState) {
             loaded
         };
 
-        // Match running window to pinned shortcut if stem appears in exe or title.
+        // Match running window to pinned shortcut safely:
+        // Prevent browser tabs (e.g. Chrome tab containing "Dell Update") from hijacking
+        // non-browser pinned entries and replacing their icons with a duplicate Chrome icon.
         let lower_title = title.to_lowercase();
         let lower_exe = exe.as_deref().unwrap_or("").to_lowercase();
+        let exe_file = lower_exe.rsplit(['\\', '/']).next().unwrap_or(&lower_exe);
+        let is_browser_exe = matches!(
+            exe_file,
+            "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe"
+        );
         if let Some(pinned) = entries.iter_mut().find(|e| {
-            matches!(e.action, EntryAction::Shortcut { .. })
-                && !e.label.is_empty()
-                && (lower_title.contains(&e.label.to_lowercase())
-                    || lower_exe.contains(&e.label.to_lowercase()))
+            if !matches!(e.action, EntryAction::Shortcut { .. }) || e.label.is_empty() {
+                return false;
+            }
+            let pl = e.label.to_lowercase();
+            let pinned_is_browser = pl.contains("chrome")
+                || pl.contains("edge")
+                || pl.contains("firefox")
+                || pl.contains("brave")
+                || pl.contains("opera")
+                || pl.contains("vivaldi");
+            let exe_matches = !exe_file.is_empty() && lower_exe.contains(&pl);
+            let title_matches = (!is_browser_exe || pinned_is_browser)
+                && !pl.contains("dell update")
+                && lower_title.contains(&pl);
+            exe_matches
+                || title_matches
+                || (pl.contains("dell update") && exe_file.contains("dell"))
         }) {
             pinned.action = EntryAction::Window {
                 hwnd: hwnd.0 as isize,
             };
             pinned.is_running = true;
             pinned.is_active = hwnd == fg;
-            pinned.label = title;
-            if icon.is_some() {
-                pinned.icon = icon;
+            let keep_dell_icon = pinned.id == 4 && !exe_file.contains("dell");
+            if !keep_dell_icon {
+                pinned.label = title;
+                if icon.is_some() {
+                    pinned.icon = icon;
+                }
             }
             continue;
         }
@@ -1025,7 +1052,7 @@ fn render_and_present(state: &mut AppState) {
 
     // 4. Bottom-right Control Center & Notification Center Pill.
     let cc_w = 88.0f32;
-    let nc_w = 112.0f32;
+    let nc_w = 136.0f32;
     let tray_gap = if state.settings.tray_pill.unified_pill {
         1.0
     } else {
@@ -1157,23 +1184,23 @@ fn render_and_present(state: &mut AppState) {
     // Draw Bell icon for Notification Center.
     let nc_lift = (nc_scale - 1.0) * 10.0;
     let nc_cy = pill_top + PILL_HEIGHT * 0.5 - nc_lift;
-    state.canvas.draw_bell_icon(nc_base_x + nc_w - 14.0, nc_cy, 13.0, white);
+    state.canvas.draw_bell_icon(nc_base_x + nc_w - 16.0, nc_cy, 15.0, white);
 
     // Draw tooltip background pill BEFORE blitting text via GDI DIB.
     let tooltip_box = state.hovered_tooltip.as_ref().map(|(label, cx, top_y)| {
-        let tw = (label.chars().count() as f32 * 6.8 + 20.0).clamp(64.0, 260.0);
-        let th = 26.0f32;
+        let tw = (label.chars().count() as f32 * 8.6 + 26.0).clamp(76.0, 340.0);
+        let th = 32.0f32;
         let tx = (cx - tw * 0.5).clamp(6.0, w as f32 - tw - 6.0);
         let ty = (top_y - th).max(4.0);
-        state.canvas.draw_pill_shadow(tx, ty, tw, th, 8.0, 5.0);
+        state.canvas.draw_pill_shadow(tx, ty, tw, th, 9.0, 5.0);
         state.canvas.draw_glass_pill(
             tx,
             ty,
             tw,
             th,
-            8.0,
-            (22, 26, 36, 232),
-            (255, 255, 255, 70),
+            9.0,
+            (22, 26, 36, 236),
+            (255, 255, 255, 76),
         );
         (label.clone(), tx as i32, ty as i32, tw as i32, th as i32)
     });
@@ -1209,16 +1236,16 @@ fn render_and_present(state: &mut AppState) {
             let time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
             let date_str = format!("{:02}-{:02}-{:04}", st.wDay, st.wMonth, st.wYear);
             let text_x = nc_base_x as i32 + 4;
-            let text_w = nc_w as i32 - 30;
-            let text_y = (nc_cy - 18.0) as i32;
+            let text_w = nc_w as i32 - 34;
+            let text_y = (nc_cy - 21.0) as i32;
             draw_text_on_dib(
                 hdc_mem,
                 &time_str,
                 text_x,
                 text_y,
                 text_w,
-                18,
-                16,
+                22,
+                20,
                 true,
                 0x00F8FAFC,
                 (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
@@ -1227,10 +1254,10 @@ fn render_and_present(state: &mut AppState) {
                 hdc_mem,
                 &date_str,
                 text_x,
-                text_y + 17,
+                text_y + 21,
                 text_w,
+                19,
                 17,
-                14,
                 false,
                 0x00CBD5E1,
                 (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
@@ -1245,7 +1272,7 @@ fn render_and_present(state: &mut AppState) {
                     ty,
                     tw,
                     th,
-                    15,
+                    18,
                     true,
                     0x00F8FAFC,
                     (DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
