@@ -1162,26 +1162,35 @@ impl Renderer {
         self.hits.push(HitTarget { rect: self.volume_slider_rect, id: HoverId::VolumeSlider });
         y += 74.0;
 
-        // 6 circular quick switches in 1 row
-        let q_items: [(Icon, usize); 6] = [
-            (Icon::DoNotDisturb, 0),
-            (Icon::DarkMode, 1),
-            (Icon::KeepAwake, 2),
-            (Icon::Airplane, 3),
-            (Icon::Hotspot, 4),
-            (Icon::NightLight, 5),
+        // 6 circular quick switches in 1 row with clear labels & hover state
+        let q_items: [(Icon, &str, usize); 6] = [
+            (Icon::DoNotDisturb, "DND", 0),
+            (Icon::DarkMode, "Dark", 1),
+            (Icon::KeepAwake, "Awake", 2),
+            (Icon::Airplane, "Flight", 3),
+            (Icon::Hotspot, "Hotspot", 4),
+            (Icon::NightLight, "Night", 5),
         ];
         let step = inner_w / 6.0;
-        for (i, (icon, idx)) in q_items.iter().enumerate() {
+        for (i, (icon, label, idx)) in q_items.iter().enumerate() {
             let cx = x0 + i as f32 * step + step * 0.5;
             let on = state.quick_state(*idx);
-            let bg = if on { pal.active } else { pal.card_bg };
+            let hovered = state.hovered == HoverId::Quick(*idx);
+            let bg = if on {
+                pal.active
+            } else if hovered {
+                pal.hover_bg
+            } else {
+                pal.card_bg
+            };
             let ic = if on { pal.switch_knob } else { pal.ink };
-            self.fill_round_rect(pixmap, cx - 22.0, y, 44.0, 44.0, 22.0, with_alpha(bg, alpha), scale);
-            draw_icon(pixmap, *icon, (cx - 10.0) * scale, (y + 12.0) * scale, 20.0 * scale, with_alpha(ic, alpha));
-            self.hits.push(HitTarget { rect: RectF { x: cx - 24.0, y: y - 2.0, w: 48.0, h: 48.0 }, id: HoverId::Quick(*idx) });
+            self.fill_round_rect(pixmap, cx - 21.0, y, 42.0, 42.0, 21.0, with_alpha(bg, alpha), scale);
+            draw_icon(pixmap, *icon, (cx - 10.0) * scale, (y + 11.0) * scale, 20.0 * scale, with_alpha(ic, alpha));
+            let label_col = if on || hovered { pal.ink } else { pal.dim };
+            self.draw_text_center(pixmap, label, cx, y + 46.0, 10.5, on || hovered, with_alpha(label_col, alpha), scale);
+            self.hits.push(HitTarget { rect: RectF { x: cx - 26.0, y: y - 2.0, w: 52.0, h: 62.0 }, id: HoverId::Quick(*idx) });
         }
-        y += 66.0;
+        y += 72.0;
 
         // 3 Circular Gauge Rings (Processor, Memory, Graphics)
         let gstep = inner_w / 3.0;

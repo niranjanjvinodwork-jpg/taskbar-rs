@@ -502,6 +502,23 @@ impl AppState {
         false
     }
 
+    /// Mirror `sync_audio_if_due` so keyboard Fn keys & Windows brightness changes reflect instantly.
+    pub fn sync_brightness_if_due(&mut self, now: Instant) -> bool {
+        if self.dragging_brightness
+            || self.dragging_dial
+            || now.duration_since(self.last_brightness_write) < Duration::from_millis(400)
+        {
+            return false;
+        }
+        if let Some(b) = SystemBackend::read_brightness_cached() {
+            if self.brightness.round() as u8 != b {
+                self.brightness = b as f32;
+                return true;
+            }
+        }
+        false
+    }
+
     pub fn refresh_telemetry(&mut self) {
         self.sys.refresh();
         self.local_time = SystemBackend::read_local_time();

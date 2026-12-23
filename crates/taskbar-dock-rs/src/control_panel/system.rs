@@ -421,10 +421,22 @@ impl SystemBackend {
         }
         #[cfg(target_os = "windows")]
         {
-            win_queries::get_brightness()
+            win_queries::get_brightness_cached().or_else(win_queries::get_brightness)
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         None
+    }
+
+    /// Non-blocking real-time brightness read (mirrors `read_audio()` for 150ms polling).
+    pub fn read_brightness_cached() -> Option<u8> {
+        #[cfg(target_os = "windows")]
+        {
+            win_queries::get_brightness_cached()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Self::read_brightness()
+        }
     }
 
     pub fn set_volume(pct: u8) {
@@ -478,10 +490,7 @@ impl SystemBackend {
     pub fn set_brightness(pct: u8) {
         #[cfg(target_os = "windows")]
         {
-            let val = pct.clamp(5, 100);
-            std::thread::spawn(move || {
-                win_queries::set_brightness(val);
-            });
+            win_queries::set_brightness(pct.clamp(0, 100));
         }
         #[cfg(target_os = "linux")]
         {
@@ -778,7 +787,98 @@ function Await($WinRtTask, $ResultType) {
         let _ = run_ps(&script);
     }
 
+    fn ensure_brightness_worker() -> &'static std::sync::mpsc::Sender<u8> {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::Stdio;
+        use std::sync::{mpsc, OnceLock};
+
+        static TX: OnceLock<mpsc::Sender<u8>> = OnceLock::new();
+        TX.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<u8>();
+            std::thread::spawn(move || {
+                let Ok(mut child) = Command::new("powershell")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .args(["-NoProfile", "-NonInteractive", "-Command", "-"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                else {
+                    return;
+                };
+                let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+                    return;
+                };
+                let mut reader = BufReader::new(stdout);
+                let mut line = String::new();
+
+                loop {
+                    // Drain any queued brightness writes and apply only the latest one immediately.
+                    let mut latest_set: Option<u8> = None;
+                    while let Ok(v) = rx.try_recv() {
+                        latest_set = Some(v);
+                    }
+                    if let Some(val) = latest_set {
+                        let cmd = format!(
+                            "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Where-Object {{ $_.Active -ne $false }} | Select-Object -First 1; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Brightness = [byte]{val}; Timeout = [uint32]0 }} | Out-Null }}\n"
+                        );
+                        if stdin.write_all(cmd.as_bytes()).is_err() || stdin.flush().is_err() {
+                            break;
+                        }
+                        BRIGHTNESS_CACHE.store(val as i16, std::sync::atomic::Ordering::Relaxed);
+                    } else {
+                        let query = "$b = (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Where-Object { $_.Active -ne $false } | Select-Object -First 1).CurrentBrightness; if ($null -ne $b) { Write-Output ('B:' + [int]$b) } else { Write-Output 'B:-1' }\n";
+                        if stdin.write_all(query.as_bytes()).is_err() || stdin.flush().is_err() {
+                            break;
+                        }
+                        line.clear();
+                        if reader.read_line(&mut line).is_ok() {
+                            if let Some(rest) = line.trim().strip_prefix("B:") {
+                                if let Ok(v) = rest.parse::<i16>() {
+                                    if (0..=100).contains(&v) {
+                                        BRIGHTNESS_CACHE.store(v, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Sleep briefly or wake immediately when the user drags the slider.
+                    if let Ok(v) = rx.recv_timeout(std::time::Duration::from_millis(350)) {
+                        let mut newest = v;
+                        while let Ok(more) = rx.try_recv() {
+                            newest = more;
+                        }
+                        let cmd = format!(
+                            "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Where-Object {{ $_.Active -ne $false }} | Select-Object -First 1; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Brightness = [byte]{newest}; Timeout = [uint32]0 }} | Out-Null }}\n"
+                        );
+                        if stdin.write_all(cmd.as_bytes()).is_err() || stdin.flush().is_err() {
+                            break;
+                        }
+                        BRIGHTNESS_CACHE.store(newest as i16, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
+            tx
+        })
+    }
+
+    static BRIGHTNESS_CACHE: std::sync::atomic::AtomicI16 = std::sync::atomic::AtomicI16::new(-1);
+
+    pub fn get_brightness_cached() -> Option<u8> {
+        let _ = ensure_brightness_worker();
+        let v = BRIGHTNESS_CACHE.load(std::sync::atomic::Ordering::Relaxed);
+        if (0..=100).contains(&v) {
+            Some(v as u8)
+        } else {
+            None
+        }
+    }
+
     pub fn get_brightness() -> Option<u8> {
+        if let Some(v) = get_brightness_cached() {
+            return Some(v);
+        }
         let script = r#"
 $items = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue
 if (-not $items) {
@@ -791,15 +891,15 @@ if ($active -and $null -ne $active.CurrentBrightness) {
 }
 "#;
         let txt = run_ps(script)?;
-        txt.trim().parse::<u8>().ok().map(|v| v.min(100))
+        let v = txt.trim().parse::<u8>().ok().map(|v| v.min(100))?;
+        BRIGHTNESS_CACHE.store(v as i16, std::sync::atomic::Ordering::Relaxed);
+        Some(v)
     }
 
     pub fn set_brightness(pct: u8) {
-        let val = pct.clamp(5, 100);
-        let cmd = format!(
-            "$ms = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue; if ($ms) {{ foreach ($m in $ms) {{ if ($m.Active -ne $false) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Brightness = [byte]{val}; Timeout = [uint32]0 }} | Out-Null }} }} }} else {{ $ws = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue; if ($ws) {{ foreach ($w in $ws) {{ $w.WmiSetBrightness(0, {val}) | Out-Null }} }} }}"
-        );
-        let _ = run_ps(&cmd);
+        let val = pct.clamp(0, 100);
+        BRIGHTNESS_CACHE.store(val as i16, std::sync::atomic::Ordering::Relaxed);
+        let _ = ensure_brightness_worker().send(val);
     }
 
     pub fn read_wifi() -> (Option<bool>, Option<String>, Vec<String>) {

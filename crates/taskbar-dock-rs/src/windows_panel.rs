@@ -656,6 +656,7 @@ extern "system" fn panel_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             }
                             FadePhase::Open => {
                                 let mut redraw = host.state.sync_audio_if_due(now);
+                                redraw |= host.state.sync_brightness_if_due(now);
                                 redraw |= host.state.poll_background_sync(now);
                                 if now.duration_since(host.last_telemetry_at)
                                     >= Duration::from_secs(2)

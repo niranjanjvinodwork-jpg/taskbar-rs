@@ -303,9 +303,101 @@ fn hicon_to_bitmap(hicon: HICON) -> Option<IconBitmap> {
     }
 }
 
+fn hbitmap_to_bitmap(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<IconBitmap> {
+    if hbm.0.is_null() {
+        return None;
+    }
+    unsafe {
+        let mut bmp = BITMAP::default();
+        let got = GetObjectW(
+            HGDIOBJ(hbm.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bmp as *mut _ as *mut c_void),
+        );
+        if got <= 0 || bmp.bmWidth <= 0 || bmp.bmHeight <= 0 {
+            return None;
+        }
+        let w = bmp.bmWidth;
+        let h = bmp.bmHeight;
+        let hdc = CreateCompatibleDC(None);
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u32; (w as usize) * (h as usize)];
+        let lines = GetDIBits(
+            hdc,
+            hbm,
+            0,
+            h as u32,
+            Some(pixels.as_mut_ptr() as *mut c_void),
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteDC(hdc);
+        if lines <= 0 {
+            return None;
+        }
+        let has_alpha = pixels.iter().any(|&p| (p >> 24) != 0);
+        if has_alpha {
+            for p in &mut pixels {
+                let a = ((*p >> 24) & 0xFF) as f32 / 255.0;
+                let r = (((*p >> 16) & 0xFF) as f32 * a) as u32;
+                let g = (((*p >> 8) & 0xFF) as f32 * a) as u32;
+                let b = ((*p & 0xFF) as f32 * a) as u32;
+                *p = (*p & 0xFF00_0000) | (r << 16) | (g << 8) | b;
+            }
+        } else {
+            for p in &mut pixels {
+                *p |= 0xFF00_0000;
+            }
+        }
+        Some(IconBitmap {
+            width: w as u32,
+            height: h as u32,
+            pixels,
+        })
+    }
+}
+
 fn extract_icon_for_path(path: &str) -> Option<IconBitmap> {
     let wpath = wide_null(path);
     unsafe {
+        // Primary: IShellItemImageFactory returns exact high-res Windows 11 icons
+        // (including UWP/Store apps via shell:AppsFolder\...).
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::{
+            IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+            SIIGBF_ICONONLY,
+        };
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if let Ok(factory) =
+            SHCreateItemFromParsingName::<PCWSTR, _, IShellItemImageFactory>(
+                PCWSTR(wpath.as_ptr()),
+                None,
+            )
+        {
+            if let Ok(hbm) = factory.GetImage(
+                SIZE { cx: 64, cy: 64 },
+                SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
+            ) {
+                let bmp = hbitmap_to_bitmap(hbm);
+                let _ = DeleteObject(hbm);
+                if bmp.is_some() {
+                    return bmp;
+                }
+            }
+        }
+
+        // Fallback: legacy SHGetFileInfoW.
         let mut shfi = SHFILEINFOW::default();
         let res = SHGetFileInfoW(
             PCWSTR(wpath.as_ptr()),
@@ -530,7 +622,9 @@ fn refresh_entries(state: &mut AppState) {
         let insert_at = entries.len().min(2);
         let cache_key = "uri:ms-windows-store:".to_string();
         let icon = state.icon_cache.get(&cache_key).cloned().or_else(|| {
-            let loaded = extract_icon_for_path("C:\\Windows\\System32\\WinStore.App.exe");
+            let loaded = extract_icon_for_path(
+                "shell:AppsFolder\\Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+            );
             if let Some(ref bmp) = loaded {
                 state.icon_cache.insert(cache_key.clone(), bmp.clone());
             }

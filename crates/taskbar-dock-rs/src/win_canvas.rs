@@ -277,15 +277,45 @@ impl Canvas {
         }
     }
 
-    /// Draw the crisp Windows 11 4-tile Start icon inside the given square box.
+    /// Draw the crisp Windows 11 4-tile Start icon with a smooth diagonal Fluent gradient.
     pub fn draw_start_logo(&mut self, x: f32, y: f32, size: f32) {
-        let gap = (size * 0.08).max(1.5);
+        let gap = (size * 0.085).max(1.5);
         let tile = (size - gap) * 0.5;
-        let r = (size * 0.08).max(1.5);
-        self.draw_rounded_rect(x, y, tile, tile, r, (96, 205, 255, 255));
-        self.draw_rounded_rect(x + tile + gap, y, tile, tile, r, (56, 182, 250, 255));
-        self.draw_rounded_rect(x, y + tile + gap, tile, tile, r, (32, 148, 232, 255));
-        self.draw_rounded_rect(x + tile + gap, y + tile + gap, tile, tile, r, (16, 128, 216, 255));
+        let r = (size * 0.075).max(1.5);
+        let rects = [
+            (x, y),
+            (x + tile + gap, y),
+            (x, y + tile + gap),
+            (x + tile + gap, y + tile + gap),
+        ];
+        for (rx, ry) in rects {
+            let hw = tile * 0.5;
+            let hh = tile * 0.5;
+            let cx = rx + hw;
+            let cy = ry + hh;
+            let min_x = (rx - 1.5).floor().max(0.0) as i32;
+            let max_x = (rx + tile + 1.5).ceil().min(self.width as f32) as i32;
+            let min_y = (ry - 1.5).floor().max(0.0) as i32;
+            let max_y = (ry + tile + 1.5).ceil().min(self.height as f32) as i32;
+            for py in min_y..max_y {
+                for px in min_x..max_x {
+                    let fx = px as f32 + 0.5;
+                    let fy = py as f32 + 0.5;
+                    let d = Self::rounded_rect_sdf(fx, fy, cx, cy, hw, hh, r.min(hw).min(hh));
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        let tx = ((fx - x) / size.max(1.0)).clamp(0.0, 1.0);
+                        let ty = ((fy - y) / size.max(1.0)).clamp(0.0, 1.0);
+                        let t = (tx * 0.5 + ty * 0.5).clamp(0.0, 1.0);
+                        let cr = (110.0 + (0.0 - 110.0) * t) as u8;
+                        let cg = (212.0 + (120.0 - 212.0) * t) as u8;
+                        let cb = (255.0 + (212.0 - 255.0) * t) as u8;
+                        let ca = (255.0 * cov) as u8;
+                        self.blend_pixel(px, py, cb, cg, cr, ca);
+                    }
+                }
+            }
+        }
     }
 
     /// Draw a minimal anti-aliased Wi-Fi icon for the Control Center pill.
