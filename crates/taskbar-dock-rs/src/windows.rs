@@ -723,18 +723,28 @@ fn render_and_present(state: &mut AppState) {
     let apps_w = apps_base_w + expand;
     state.apps_pill_rect = (apps_x, pill_top, apps_w, PILL_HEIGHT);
 
-    // 2. Draw Apps Dock Pill (shadow + frosted glass pill).
+    // 2. Draw Apps Dock Pill (shadow + frosted glass pill with luminous hover glow).
+    let apps_fill = if over_apps {
+        (34, 42, 58, 218)
+    } else {
+        (24, 28, 38, 198)
+    };
+    let apps_border = if over_apps {
+        (115, 208, 255, 138)
+    } else {
+        (255, 255, 255, 62)
+    };
     state
         .canvas
-        .draw_pill_shadow(apps_x, pill_top, apps_w, PILL_HEIGHT, 18.0, 9.0);
+        .draw_pill_shadow(apps_x, pill_top, apps_w, PILL_HEIGHT, 18.0, if over_apps { 12.0 } else { 9.0 });
     state.canvas.draw_glass_pill(
         apps_x,
         pill_top,
         apps_w,
         PILL_HEIGHT,
         18.0,
-        (24, 28, 38, 198),
-        (255, 255, 255, 62),
+        apps_fill,
+        apps_border,
     );
 
     // 3. Draw every app icon with exact Windows 11 native bitmap & macOS lift!
@@ -751,6 +761,18 @@ fn render_and_present(state: &mut AppState) {
         let draw_y = bottom_y - size;
 
         entry.hit_rect = (cx - BASE_ITEM_SLOT * 0.5, pill_top, BASE_ITEM_SLOT, PILL_HEIGHT);
+
+        // Soft hover spotlight directly behind the hovered icon inside the bar.
+        if over_apps && state.apps_anim.closest_index == Some(i) {
+            state.canvas.draw_rounded_rect(
+                cx - 21.0,
+                pill_top + 6.0,
+                42.0,
+                PILL_HEIGHT - 12.0,
+                11.0,
+                (255, 255, 255, 32),
+            );
+        }
 
         if matches!(entry.action, EntryAction::StartMenu) {
             state.canvas.draw_start_logo(draw_x + size * 0.10, draw_y + size * 0.10, size * 0.80);
@@ -827,18 +849,30 @@ fn render_and_present(state: &mut AppState) {
     state.cc_rect = (cc_base_x, pill_top, cc_w, PILL_HEIGHT);
     state.nc_rect = (nc_base_x, pill_top, nc_w, PILL_HEIGHT);
 
+    let tray_fill = if over_tray {
+        (34, 42, 58, 218)
+    } else {
+        (24, 28, 38, 198)
+    };
+    let tray_border = if over_tray {
+        (115, 208, 255, 138)
+    } else {
+        (255, 255, 255, 62)
+    };
+    let tray_shadow = if over_tray { 11.0 } else { 8.0 };
+
     if state.settings.tray_pill.unified_pill {
         let tx = tray_base_x - tray_expand * 0.5;
         let tw = tray_base_w + tray_expand;
-        state.canvas.draw_pill_shadow(tx, pill_top, tw, PILL_HEIGHT, 16.0, 8.0);
+        state.canvas.draw_pill_shadow(tx, pill_top, tw, PILL_HEIGHT, 16.0, tray_shadow);
         state.canvas.draw_glass_pill(
             tx,
             pill_top,
             tw,
             PILL_HEIGHT,
             16.0,
-            (24, 28, 38, 198),
-            (255, 255, 255, 62),
+            tray_fill,
+            tray_border,
         );
         // Subtle vertical divider between Control Center & Notification Center.
         state
@@ -847,27 +881,27 @@ fn render_and_present(state: &mut AppState) {
     } else {
         state
             .canvas
-            .draw_pill_shadow(cc_base_x - 6.0, pill_top, cc_w + 12.0, PILL_HEIGHT, 16.0, 8.0);
+            .draw_pill_shadow(cc_base_x - 6.0, pill_top, cc_w + 12.0, PILL_HEIGHT, 16.0, tray_shadow);
         state.canvas.draw_glass_pill(
             cc_base_x - 6.0,
             pill_top,
             cc_w + 12.0,
             PILL_HEIGHT,
             16.0,
-            (24, 28, 38, 198),
-            (255, 255, 255, 62),
+            tray_fill,
+            tray_border,
         );
         state
             .canvas
-            .draw_pill_shadow(nc_base_x - 6.0, pill_top, nc_w + 12.0, PILL_HEIGHT, 16.0, 8.0);
+            .draw_pill_shadow(nc_base_x - 6.0, pill_top, nc_w + 12.0, PILL_HEIGHT, 16.0, tray_shadow);
         state.canvas.draw_glass_pill(
             nc_base_x - 6.0,
             pill_top,
             nc_w + 12.0,
             PILL_HEIGHT,
             16.0,
-            (24, 28, 38, 198),
-            (255, 255, 255, 62),
+            tray_fill,
+            tray_border,
         );
     }
 

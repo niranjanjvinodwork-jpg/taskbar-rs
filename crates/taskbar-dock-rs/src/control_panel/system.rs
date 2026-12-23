@@ -530,6 +530,24 @@ impl SystemBackend {
         let _ = enabled;
     }
 
+    pub fn connect_wifi(ssid: &str) {
+        let name = ssid.to_string();
+        #[cfg(target_os = "windows")]
+        {
+            std::thread::spawn(move || win_queries::connect_wifi(&name));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            std::thread::spawn(move || {
+                let _ = Command::new("nmcli")
+                    .args(["device", "wifi", "connect", &name])
+                    .output();
+            });
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        let _ = name;
+    }
+
     pub fn set_bluetooth(enabled: bool) {
         #[cfg(target_os = "windows")]
         {
@@ -752,11 +770,15 @@ function Await($WinRtTask, $ResultType) {
 
     pub fn get_brightness() -> Option<u8> {
         let script = r#"
-$b = (Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentBrightness
-if ($null -eq $b) {
-    $b = (Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1).CurrentBrightness
+$items = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue
+if (-not $items) {
+    $items = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightness -ErrorAction SilentlyContinue
 }
-if ($null -ne $b) { Write-Output $b }
+$active = $items | Where-Object { $_.Active -eq $true } | Select-Object -First 1
+if (-not $active) { $active = $items | Select-Object -First 1 }
+if ($active -and $null -ne $active.CurrentBrightness) {
+    Write-Output ([int]$active.CurrentBrightness)
+}
 "#;
         let txt = run_ps(script)?;
         txt.trim().parse::<u8>().ok().map(|v| v.min(100))
@@ -765,7 +787,7 @@ if ($null -ne $b) { Write-Output $b }
     pub fn set_brightness(pct: u8) {
         let val = pct.clamp(5, 100);
         let cmd = format!(
-            "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Brightness = [byte]{val}; Timeout = [uint32]1 }} | Out-Null }} else {{ $w = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; if ($w) {{ $w.WmiSetBrightness(1, {val}) | Out-Null }} }}"
+            "$ms = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue; if ($ms) {{ foreach ($m in $ms) {{ if ($m.Active -ne $false) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Brightness = [byte]{val}; Timeout = [uint32]0 }} | Out-Null }} }} }} else {{ $ws = Get-WmiObject -Namespace root/WMI -Class WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue; if ($ws) {{ foreach ($w in $ws) {{ $w.WmiSetBrightness(0, {val}) | Out-Null }} }} }}"
         );
         let _ = run_ps(&cmd);
     }
@@ -813,7 +835,7 @@ if ($null -ne $b) { Write-Output $b }
             }
         }
 
-        if wifi_on == Some(true) {
+        if wifi_on != Some(false) {
             if let Ok(out) = Command::new("netsh")
                 .creation_flags(CREATE_NO_WINDOW)
                 .args(["wlan", "show", "networks"])
@@ -828,7 +850,32 @@ if ($null -ne $b) { Write-Output $b }
                             if !name.is_empty()
                                 && Some(name) != ssid.as_deref()
                                 && !nets.contains(&name.to_string())
-                                && nets.len() < 5
+                                && nets.len() < 8
+                            {
+                                nets.push(name.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fallback: include saved Wi-Fi profiles (works even when Windows Location permission
+            // blocks desktop `netsh wlan show networks`).
+            if let Ok(out) = Command::new("netsh")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["wlan", "show", "profiles"])
+                .output()
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let l = line.trim();
+                    if l.starts_with("All User Profile") || l.starts_with("Current User Profile") {
+                        if let Some((_, val)) = l.split_once(':') {
+                            let name = val.trim();
+                            if !name.is_empty()
+                                && Some(name) != ssid.as_deref()
+                                && !nets.contains(&name.to_string())
+                                && nets.len() < 8
                             {
                                 nets.push(name.to_string());
                             }
@@ -839,6 +886,13 @@ if ($null -ne $b) { Write-Output $b }
         }
 
         (wifi_on, ssid, nets)
+    }
+
+    pub fn connect_wifi(ssid: &str) {
+        let _ = Command::new("netsh")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["wlan", "connect", &format!("name={ssid}")])
+            .output();
     }
 
     pub fn read_bluetooth() -> (Option<bool>, Vec<String>) {

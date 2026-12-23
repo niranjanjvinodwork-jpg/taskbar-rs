@@ -360,8 +360,9 @@ impl PanelHost {
                 View::Wifi => {
                     if let Some(n) = self.state.wifi_networks.get(idx).cloned() {
                         self.state.wifi_on = true;
-                        self.state.wifi_name = n;
+                        self.state.wifi_name = n.clone();
                         self.state.anim_wifi.set_target(1.0);
+                        system::SystemBackend::connect_wifi(&n);
                     }
                 }
                 View::Sound => {
@@ -770,6 +771,7 @@ pub fn toggle_panel(view: View) {
         host.state.hovered = HoverId::None;
         host.dirty_content = true;
         host.pending_telemetry = true;
+        host.state.trigger_background_sync();
         host.phase = FadePhase::Opening;
         host.phase_start = Instant::now();
         host.last_open_at = Instant::now();
