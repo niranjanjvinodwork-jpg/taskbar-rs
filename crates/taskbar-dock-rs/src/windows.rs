@@ -40,7 +40,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, VIRTUAL_KEY, VK_A, VK_LWIN, VK_N,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, VIRTUAL_KEY, VK_LWIN,
 };
 use windows::Win32::UI::Shell::{SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -64,6 +64,7 @@ const HOTKEY_QUIT: i32 = 1001;
 
 const MENU_TOGGLE_TASKBAR: usize = 101;
 const MENU_TOGGLE_UNIFIED: usize = 102;
+const MENU_TOGGLE_STARTUP: usize = 105;
 const MENU_REFRESH: usize = 103;
 const MENU_EXIT: usize = 104;
 
@@ -514,22 +515,35 @@ fn refresh_entries(state: &mut AppState) {
             continue;
         }
 
-        // Skip duplicates for the same exe.
-        if entries.iter().any(|e| match e.action {
+        // Skip duplicates for the same non-UWP exe (never collapse separate Store/UWP apps
+        // that share ApplicationFrameHost.exe).
+        let is_uwp_host = lower_exe.ends_with("applicationframehost.exe");
+        let is_dup = entries.iter().any(|e| match e.action {
             EntryAction::Window { hwnd: h } => {
-                process_exe_path(HWND(h as *mut c_void))
-                    .as_deref()
-                    .map(|p| p.eq_ignore_ascii_case(exe.as_deref().unwrap_or("")))
-                    == Some(true)
+                if is_uwp_host {
+                    e.label.eq_ignore_ascii_case(&title)
+                } else {
+                    !lower_exe.is_empty()
+                        && process_exe_path(HWND(h as *mut c_void))
+                            .as_deref()
+                            .map(|p| p.eq_ignore_ascii_case(exe.as_deref().unwrap_or("")))
+                            == Some(true)
+                }
             }
             _ => false,
-        }) {
+        });
+        if is_dup {
             if let Some(existing) = entries.iter_mut().find(|e| match e.action {
                 EntryAction::Window { hwnd: h } => {
-                    process_exe_path(HWND(h as *mut c_void))
-                        .as_deref()
-                        .map(|p| p.eq_ignore_ascii_case(exe.as_deref().unwrap_or("")))
-                        == Some(true)
+                    if is_uwp_host {
+                        e.label.eq_ignore_ascii_case(&title)
+                    } else {
+                        !lower_exe.is_empty()
+                            && process_exe_path(HWND(h as *mut c_void))
+                                .as_deref()
+                                .map(|p| p.eq_ignore_ascii_case(exe.as_deref().unwrap_or("")))
+                                == Some(true)
+                    }
                 }
                 _ => false,
             }) {
@@ -985,17 +999,17 @@ fn render_and_present(state: &mut AppState) {
 }
 
 fn handle_click(state: &mut AppState, x: f32, y: f32, middle: bool) {
-    // 1. Control Center pill -> open real Windows 11 Quick Settings (Win + A).
+    // 1. Control Center pill -> open integrated Control Panel RS (Controls view).
     let (cx, cy, cw, ch) = state.cc_rect;
     if !middle && x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
-        send_win_key_combo(Some(VK_A));
+        crate::windows_panel::toggle_panel(crate::control_panel::state::View::Controls);
         return;
     }
 
-    // 2. Notification Center pill -> open real Windows 11 Notification Center (Win + N).
+    // 2. Notification Center pill -> open integrated Control Panel RS (Notifications view).
     let (nx, ny, nw, nh) = state.nc_rect;
     if !middle && x >= nx && x <= nx + nw && y >= ny && y <= ny + nh {
-        send_win_key_combo(Some(VK_N));
+        crate::windows_panel::toggle_panel(crate::control_panel::state::View::Notifications);
         return;
     }
 
@@ -1051,8 +1065,14 @@ fn show_context_menu(hwnd: HWND) {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
+        let startup_label = if crate::win_startup::is_startup_enabled() {
+            w!("Run at Startup: ON")
+        } else {
+            w!("Run at Startup: OFF")
+        };
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_TASKBAR, w!("Show / Hide Native Taskbar"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_UNIFIED, w!("Toggle Unified / Split Tray Pill"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_STARTUP, startup_label);
         let _ = AppendMenuW(menu, MF_STRING, MENU_REFRESH, w!("Refresh Apps"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit Taskbar RS (Ctrl+Alt+Q)"));
@@ -1086,6 +1106,10 @@ fn show_context_menu(hwnd: HWND) {
                         s.settings.tray_pill.unified_pill = !s.settings.tray_pill.unified_pill;
                     }
                 }
+            }
+            MENU_TOGGLE_STARTUP => {
+                let next = !crate::win_startup::is_startup_enabled();
+                let _ = crate::win_startup::set_startup_enabled(next);
             }
             MENU_REFRESH => {
                 if let Some(m) = STATE.get() {
@@ -1219,6 +1243,12 @@ pub fn run_windows_dock() -> Result<(), String> {
     render_and_present(&mut initial_state);
 
     let _ = STATE.set(Mutex::new(initial_state));
+
+    // Auto-register TaskbarRS.exe to run at Windows startup (toggleable from right-click menu).
+    let _ = crate::win_startup::set_startup_enabled(true);
+
+    // Prepare the integrated Control Panel RS popup (hidden until Control/Notification pill is clicked).
+    crate::windows_panel::init_panel(screen_w, screen_h);
 
     // Hide native taskbar while Taskbar RS runs (restored automatically on exit).
     set_native_taskbar_visible(false);

@@ -1,7 +1,12 @@
 pub mod config;
+pub mod control_panel;
 pub mod win_canvas;
 #[cfg(windows)]
+pub mod win_startup;
+#[cfg(windows)]
 pub mod windows;
+#[cfg(windows)]
+pub mod windows_panel;
 
 use dock_anim_core::{
     classify_button, should_animate_button, ButtonKind, DockAnimationState, DockSettings,
