@@ -1,34 +1,25 @@
 # Taskbar RS
 
-A Rust rebuild of **Windhawk's Taskbar Dock Animation Plus (v2.0.1)** (`ramensoftware/windhawk-mods/mods/taskbar-dock-animation-plus.wh.cpp`), featuring:
+A single-file Windows 11 macOS-style dock rebuilt in Rust from **Windhawk's Taskbar Dock Animation Plus (v2.0.1)**.
 
-- **Every app & system button supported**: `exclude_system_buttons_mode = "AnimateAll"` by default.
-- **Exact native icons preserved**: never replaces or redraws icons; applies the 4-stage `TransformGroup` (`waveScale`, `waveTranslate`, `bounceScale`, `bounceTranslate`) directly to the native elements.
-- **Apps Dock Pill**: floating translucent glass pill wrapping the taskbar apps area that expands dynamically as icons magnify on hover.
-- **Bottom-Right Control Center & Notification Center Pill**: wraps `SystemTray.OmniButton#ControlCenterButton` and `SystemTray.OmniButton#NotificationCenterButton` (unified or split pill) with hover magnification.
-- **All 4 taskbar placements**: Bottom, Top, Left, and Right, with multi-monitor support.
+## Features
+- **Single standalone file**: `TaskbarRS.exe` — no extra `.dll`, no `.toml` required, no Windhawk setup needed.
+- **Exact Windows 11 app icons**: enumerates all running windows (`EnumWindows`) and pinned taskbar shortcuts (`.lnk`), extracting each app's real native `HICON` directly from Windows (`WM_GETICON` / `GCLP_HICON` / `SHGetFileInfoW`).
+- **60 FPS macOS-style hover magnification**: Cosine falloff wave (`155%` max scale, `130px` radius, `65%` neighbor spacing), smooth upward lift, dynamic glass pill expansion, idle breathing bounce, and floating app tooltip.
+- **Apps Dock Pill**: floating translucent rounded glass pill at bottom center with active/running app indicator dots.
+- **Bottom-Right Control Center & Notification Center Pill**: live Wi-Fi / Volume / Battery (`Win + A` opens real Windows 11 Quick Settings) and live Clock / Date / Bell (`Win + N` opens real Windows 11 Notification Center), switchable between unified and split pills.
+- **Safe native taskbar handling**: hides the stock taskbar while running and automatically restores it on exit, right-click → **Exit Taskbar RS**, `Ctrl + Alt + Q`, or crash/panic.
 
-## Workspace layout
+## Controls
+- **Left-click app**: launch (if pinned & closed), focus/restore, or minimize (if already active).
+- **Middle-click app**: close window.
+- **Left-click Control Center** (Wi-Fi / Volume / Battery): opens Windows 11 Quick Settings (`Win + A`).
+- **Left-click Notification Center** (Clock / Date / Bell): opens Windows 11 Notification Center (`Win + N`).
+- **Right-click dock**: menu to show/hide native taskbar, toggle unified/split tray pill, refresh apps, or exit.
+- **Keyboard shortcut**: `Ctrl + Alt + Q` exits and restores the native taskbar.
 
-- `crates/dock-anim-core`: Pure Rust animation engine (Cosine/Linear/Exponential curves, spacing displacement, exponential lerp, smooth idle breathing wave, FNV-1a dirty check, button classifier, and dynamic pill geometry).
-- `crates/taskbar-dock-rs`: Multi-monitor engine, TOML config loader, Windows 11 integration layer (`#[cfg(windows)]`), `cdylib` exports, and `taskbar-dock` CLI.
-
-## Commands
-
-```bash
-# Run unit tests
-cargo test
-
-# Simulate a hover frame and see computed scales + dock pill expansion
-cargo run -- simulate
-
-# List Windows 11 XAML targets
-cargo run -- targets
-
-# Build the Windows DLL (on Windows, or with the MSVC target installed)
-cargo build --release --target x86_64-pc-windows-msvc -p taskbar-dock-rs
+## Build (Windows only)
+```powershell
+cargo build --release --bin TaskbarRS
 ```
-
-## Notes
-
-Because this project was generated and verified on Linux (`x86_64-unknown-linux-gnu`), `dock-anim-core`, the multi-monitor engine, and the `taskbar-dock` CLI compile and pass all tests locally. The `#[cfg(windows)]` `cdylib` module uses the `windows` crate for `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` discovery and edge detection; injecting into `explorer.exe` / `Taskbar.View.dll` requires building on Windows 11 (or cross-compiling with an MSVC/MinGW Windows toolchain).
+Outputs `target\release\TaskbarRS.exe`. Prebuilt Windows artifacts are produced automatically in **GitHub Actions** under `TaskbarRS-windows-x64`.

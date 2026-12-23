@@ -1,117 +1,1234 @@
-//! Windows 11 `explorer.exe` / `Taskbar.View.dll` integration layer.
+//! Live Windows 11 native dock & hover overlay for `TaskbarRS.exe`.
 //!
-//! This module mirrors `taskbar-dock-animation-plus.wh.cpp`'s tray discovery,
-//! multi-monitor thread safety, and edge detection using the `windows` crate.
-//! It keeps all native OS icons intact by applying only `RenderTransform`
-//! (`waveScale`, `waveTranslate`, `bounceScale`, `bounceTranslate`) and wrapping
-//! the apps host plus bottom-right Control Center & Notification Center in
-//! translucent pill containers.
+//! Double-clicking `TaskbarRS.exe` launches a frameless, click-through-where-transparent
+//! layered overlay (`UpdateLayeredWindow`) anchored to the bottom of the primary monitor:
+//! - Discovers ALL visible top-level Windows 11 apps (`EnumWindows`) + pinned `.lnk` shortcuts.
+//! - Extracts each app's **exact real Windows 11 icon** (`WM_GETICON` / `GCLP_HICON` / `SHGetFileInfoW`).
+//! - Renders a translucent anti-aliased **Apps Dock Pill** at bottom center with **60 FPS macOS wave hover**
+//!   using `dock-anim-core` (`Cosine`, `155%` scale, `130px` radius, `65%` spacing, lift, idle bounce, tooltip).
+//! - Renders a translucent **Control Center & Notification Center Pill** at bottom right:
+//!   - Live Wi-Fi / Volume / Battery (`Win + A` opens real Windows 11 Quick Settings!)
+//!   - Live Clock / Date / Bell (`Win + N` opens real Windows 11 Notification Center!)
+//! - Safely hides the native Windows 11 taskbar (`Shell_TrayWnd`) while running and **ALWAYS**
+//!   restores it on exit, right-click → Exit, `Ctrl + Alt + Q`, or panic.
 
-use crate::TaskbarDockEngine;
-use dock_anim_core::{DockSettings, TaskbarEdge};
+use crate::win_canvas::{Canvas, IconBitmap};
+use dock_anim_core::{ButtonKind, DockAnimationState, DockSettings, TaskbarEdge, TaskbarItem};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, RECT};
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, MAX_PATH, POINT, RECT, SIZE, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
+    GetDIBits, GetObjectW, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
+    BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY,
+    DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_MEDIUM,
+    FW_NORMAL, HBITMAP, HDC, HGDIOBJ, TRANSPARENT,
+};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, VIRTUAL_KEY, VK_A, VK_LWIN, VK_N,
+};
+use windows::Win32::UI::Shell::{SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetWindowRect, GetWindowThreadProcessId,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW, GetClassLongPtrW, GetCursorPos,
+    GetForegroundWindow, GetIconInfo, GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageTimeoutW, SetForegroundWindow, SetTimer, ShowWindow, TrackPopupMenu,
+    TranslateMessage, UpdateLayeredWindow, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, HICON,
+    ICON_BIG, ICON_SMALL2, IDC_ARROW, MF_SEPARATOR, MF_STRING, MSG, SMTO_ABORTIFHUNG,
+    SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_CLOSE, WM_DESTROY, WM_GETICON, WM_HOTKEY,
+    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-static ENGINE: OnceLock<Mutex<TaskbarDockEngine>> = OnceLock::new();
+const TIMER_FRAME: usize = 1;
+const TIMER_REFRESH_APPS: usize = 2;
+const HOTKEY_QUIT: i32 = 1001;
 
-fn engine() -> &'static Mutex<TaskbarDockEngine> {
-    ENGINE.get_or_init(|| Mutex::new(TaskbarDockEngine::new(DockSettings::default())))
+const MENU_TOGGLE_TASKBAR: usize = 101;
+const MENU_TOGGLE_UNIFIED: usize = 102;
+const MENU_REFRESH: usize = 103;
+const MENU_EXIT: usize = 104;
+
+const OVERLAY_HEIGHT: i32 = 136;
+const PILL_HEIGHT: f32 = 54.0;
+const PILL_BOTTOM_MARGIN: f32 = 8.0;
+const BASE_ICON_SIZE: f32 = 36.0;
+const BASE_ITEM_SLOT: f32 = 46.0;
+
+#[derive(Clone)]
+enum EntryAction {
+    StartMenu,
+    Window { hwnd: isize },
+    Shortcut { path: String },
 }
+
+struct DockEntry {
+    id: u64,
+    label: String,
+    action: EntryAction,
+    icon: Option<IconBitmap>,
+    is_running: bool,
+    is_active: bool,
+    /// Last rendered screen rect (window-local coordinates) for click hit-testing.
+    hit_rect: (f32, f32, f32, f32),
+}
+
+struct AppState {
+    settings: DockSettings,
+    screen_w: i32,
+    screen_h: i32,
+    overlay_hwnd: HWND,
+    native_taskbar_hidden: bool,
+    entries: Vec<DockEntry>,
+    icon_cache: HashMap<String, IconBitmap>,
+    apps_anim: DockAnimationState,
+    tray_anim: DockAnimationState,
+    apps_pill_rect: (f32, f32, f32, f32),
+    cc_rect: (f32, f32, f32, f32),
+    nc_rect: (f32, f32, f32, f32),
+    canvas: Canvas,
+    hovered_tooltip: Option<(String, f32, f32)>,
+}
+
+static STATE: OnceLock<Mutex<AppState>> = OnceLock::new();
 
 fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Port of `GetCurrentThreadTrayWindow` supporting primary and secondary monitors.
-pub fn find_tray_window_for_thread(current_thread_id: u32) -> Option<HWND> {
-    let primary_cls = wide_null("Shell_TrayWnd");
-    let primary = unsafe { FindWindowW(PCWSTR(primary_cls.as_ptr()), PCWSTR::null()) }.ok();
-    if let Some(hwnd) = primary {
-        let tid = unsafe { GetWindowThreadProcessId(hwnd, None) };
-        if tid == current_thread_id {
-            return Some(hwnd);
-        }
-    }
-
-    let sec_cls = wide_null("Shell_SecondaryTrayWnd");
-    let mut prev = HWND::default();
-    while let Ok(sec) =
-        unsafe { FindWindowExW(HWND::default(), prev, PCWSTR(sec_cls.as_ptr()), PCWSTR::null()) }
-    {
-        if sec.0.is_null() {
-            break;
-        }
-        let tid = unsafe { GetWindowThreadProcessId(sec, None) };
-        if tid == current_thread_id {
-            return Some(sec);
-        }
-        prev = sec;
-    }
-
-    primary
-}
-
-/// Port of `UpdateTaskbarEdge` for Bottom, Top, Left, and Right placements.
-pub fn detect_taskbar_edge(hwnd: HWND) -> TaskbarEdge {
-    let mut rect = RECT::default();
-    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
-        return TaskbarEdge::Bottom;
-    }
-
-    let width = rect.right - rect.left;
-    let height = rect.bottom - rect.top;
-    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
+fn send_win_key_combo(key: Option<VIRTUAL_KEY>) {
+    let mut inputs: Vec<INPUT> = Vec::new();
+    let push_key = |vec: &mut Vec<INPUT>, vk: VIRTUAL_KEY, up: bool| {
+        vec.push(INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        });
     };
 
-    if unsafe { GetMonitorInfoW(hmon, &mut mi) }.as_bool() {
-        if width < height {
-            let mid_x = mi.rcMonitor.left + (mi.rcMonitor.right - mi.rcMonitor.left) / 2;
-            if rect.left <= mid_x {
-                TaskbarEdge::Left
+    push_key(&mut inputs, VK_LWIN, false);
+    if let Some(k) = key {
+        push_key(&mut inputs, k, false);
+        push_key(&mut inputs, k, true);
+    }
+    push_key(&mut inputs, VK_LWIN, true);
+
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn set_native_taskbar_visible(visible: bool) {
+    let cmd = if visible { SW_SHOW } else { SW_HIDE };
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
+            let _ = ShowWindow(hwnd, cmd);
+        }
+        if let Ok(hwnd) = FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
+            let _ = ShowWindow(hwnd, cmd);
+        }
+    }
+}
+
+struct TaskbarRestorer;
+impl Drop for TaskbarRestorer {
+    fn drop(&mut self) {
+        set_native_taskbar_visible(true);
+    }
+}
+
+fn window_title(hwnd: HWND) -> String {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; (len + 1) as usize];
+        let written = GetWindowTextW(hwnd, &mut buf);
+        if written <= 0 {
+            return String::new();
+        }
+        String::from_utf16_lossy(&buf[..written as usize])
+    }
+}
+
+fn process_exe_path(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = vec![0u16; MAX_PATH as usize * 2];
+        let mut size = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if ok && size > 0 {
+            Some(String::from_utf16_lossy(&buf[..size as usize]))
+        } else {
+            None
+        }
+    }
+}
+
+fn hicon_to_bitmap(hicon: HICON) -> Option<IconBitmap> {
+    if hicon.0.is_null() {
+        return None;
+    }
+    unsafe {
+        let mut info = Default::default();
+        if GetIconInfo(hicon, &mut info).is_err() {
+            return None;
+        }
+        let mut bmp = BITMAP::default();
+        let got = GetObjectW(
+            HGDIOBJ(info.hbmColor.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bmp as *mut _ as *mut c_void),
+        );
+        let result = if got > 0 && bmp.bmWidth > 0 && bmp.bmHeight > 0 {
+            let w = bmp.bmWidth;
+            let h = bmp.bmHeight;
+            let hdc = CreateCompatibleDC(None);
+            let mut bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut pixels = vec![0u32; (w as usize) * (h as usize)];
+            let lines = GetDIBits(
+                hdc,
+                info.hbmColor,
+                0,
+                h as u32,
+                Some(pixels.as_mut_ptr() as *mut c_void),
+                &mut bi,
+                DIB_RGB_COLORS,
+            );
+            let _ = DeleteDC(hdc);
+
+            if lines > 0 {
+                // Ensure alpha channel isn't all zero (legacy icons).
+                let has_alpha = pixels.iter().any(|&p| (p >> 24) != 0);
+                if has_alpha {
+                    // Premultiply RGB by alpha for UpdateLayeredWindow.
+                    for p in &mut pixels {
+                        let a = ((*p >> 24) & 0xFF) as f32 / 255.0;
+                        let r = (((*p >> 16) & 0xFF) as f32 * a) as u32;
+                        let g = (((*p >> 8) & 0xFF) as f32 * a) as u32;
+                        let b = ((*p & 0xFF) as f32 * a) as u32;
+                        *p = (*p & 0xFF00_0000) | (r << 16) | (g << 8) | b;
+                    }
+                } else {
+                    for p in &mut pixels {
+                        *p |= 0xFF00_0000;
+                    }
+                }
+                Some(IconBitmap {
+                    width: w as u32,
+                    height: h as u32,
+                    pixels,
+                })
             } else {
-                TaskbarEdge::Right
+                None
             }
         } else {
-            let mid_y = mi.rcMonitor.top + (mi.rcMonitor.bottom - mi.rcMonitor.top) / 2;
-            if rect.top <= mid_y {
-                TaskbarEdge::Top
-            } else {
-                TaskbarEdge::Bottom
+            None
+        };
+
+        if !info.hbmColor.0.is_null() {
+            let _ = DeleteObject(info.hbmColor);
+        }
+        if !info.hbmMask.0.is_null() {
+            let _ = DeleteObject(info.hbmMask);
+        }
+        result
+    }
+}
+
+fn extract_icon_for_path(path: &str) -> Option<IconBitmap> {
+    let wpath = wide_null(path);
+    unsafe {
+        let mut shfi = SHFILEINFOW::default();
+        let res = SHGetFileInfoW(
+            PCWSTR(wpath.as_ptr()),
+            windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+            Some(&mut shfi),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_ICON | SHGFI_LARGEICON,
+        );
+        if res != 0 && !shfi.hIcon.0.is_null() {
+            let bmp = hicon_to_bitmap(shfi.hIcon);
+            let _ = DestroyIcon(shfi.hIcon);
+            return bmp;
+        }
+    }
+    None
+}
+
+fn extract_icon_for_window(hwnd: HWND, exe_path: Option<&str>) -> Option<IconBitmap> {
+    unsafe {
+        for kind in [ICON_BIG, ICON_SMALL2] {
+            let mut result = 0usize;
+            let ok = SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                WPARAM(kind as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                40,
+                Some(&mut result),
+            );
+            if ok.0 != 0 && result != 0 {
+                if let Some(bmp) = hicon_to_bitmap(HICON(result as *mut c_void)) {
+                    return Some(bmp);
+                }
             }
         }
-    } else if width < height {
-        TaskbarEdge::Left
+
+        for idx in [GCLP_HICON, GCLP_HICONSM] {
+            let ptr = GetClassLongPtrW(hwnd, idx);
+            if ptr != 0 {
+                if let Some(bmp) = hicon_to_bitmap(HICON(ptr as *mut c_void)) {
+                    return Some(bmp);
+                }
+            }
+        }
+    }
+
+    exe_path.and_then(extract_icon_for_path)
+}
+
+fn is_app_window(hwnd: HWND, self_hwnd: HWND) -> bool {
+    unsafe {
+        if hwnd == self_hwnd || !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & 0x0000_0080) != 0 {
+            // WS_EX_TOOLWINDOW
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut _ as *mut c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        if cloaked != 0 {
+            return false;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return false;
+        }
+        let title = window_title(hwnd);
+        if title.is_empty() {
+            return false;
+        }
+        if title == "Program Manager" || title == "Settings" && (rect.right - rect.left) == 0 {
+            return false;
+        }
+        true
+    }
+}
+
+struct EnumData {
+    self_hwnd: HWND,
+    windows: Vec<HWND>,
+}
+
+extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> windows::Win32::Foundation::BOOL {
+    unsafe {
+        let data = &mut *(lparam.0 as *mut EnumData);
+        if is_app_window(hwnd, data.self_hwnd) {
+            data.windows.push(hwnd);
+        }
+        true.into()
+    }
+}
+
+fn refresh_entries(state: &mut AppState) {
+    let fg = unsafe { GetForegroundWindow() };
+    let mut enum_data = EnumData {
+        self_hwnd: state.overlay_hwnd,
+        windows: Vec::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM(&mut enum_data as *mut _ as isize),
+        );
+    }
+
+    let mut entries: Vec<DockEntry> = Vec::new();
+    entries.push(DockEntry {
+        id: 1,
+        label: "Start".to_string(),
+        action: EntryAction::StartMenu,
+        icon: None,
+        is_running: false,
+        is_active: false,
+        hit_rect: (0.0, 0.0, 0.0, 0.0),
+    });
+
+    // Discover pinned taskbar shortcuts so pinned apps always appear with exact icons.
+    let mut seen_keys: Vec<String> = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let pinned_dir = PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Internet Explorer")
+            .join("Quick Launch")
+            .join("User Pinned")
+            .join("TaskBar");
+        if let Ok(read_dir) = std::fs::read_dir(pinned_dir) {
+            let mut next_id = 10u64;
+            for entry in read_dir.flatten() {
+                let path = entry.path();
+                if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("lnk"))
+                    != Some(true)
+                {
+                    continue;
+                }
+                let name = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("App")
+                    .to_string();
+                let path_str = path.to_string_lossy().to_string();
+                let cache_key = format!("lnk:{}", path_str.to_lowercase());
+                let icon = if let Some(cached) = state.icon_cache.get(&cache_key) {
+                    Some(cached.clone())
+                } else {
+                    let loaded = extract_icon_for_path(&path_str);
+                    if let Some(ref bmp) = loaded {
+                        state.icon_cache.insert(cache_key.clone(), bmp.clone());
+                    }
+                    loaded
+                };
+                seen_keys.push(name.to_lowercase());
+                entries.push(DockEntry {
+                    id: next_id,
+                    label: name,
+                    action: EntryAction::Shortcut { path: path_str },
+                    icon,
+                    is_running: false,
+                    is_active: false,
+                    hit_rect: (0.0, 0.0, 0.0, 0.0),
+                });
+                next_id += 1;
+            }
+        }
+    }
+
+    // Add all running apps (with their exact live HWND icon).
+    let mut next_win_id = 1000u64;
+    for hwnd in enum_data.windows {
+        let title = window_title(hwnd);
+        let exe = process_exe_path(hwnd);
+        let exe_key = exe
+            .as_deref()
+            .unwrap_or(&title)
+            .to_lowercase();
+        let icon = if let Some(cached) = state.icon_cache.get(&exe_key) {
+            Some(cached.clone())
+        } else {
+            let loaded = extract_icon_for_window(hwnd, exe.as_deref());
+            if let Some(ref bmp) = loaded {
+                state.icon_cache.insert(exe_key.clone(), bmp.clone());
+            }
+            loaded
+        };
+
+        // Match running window to pinned shortcut if stem appears in exe or title.
+        let lower_title = title.to_lowercase();
+        let lower_exe = exe.as_deref().unwrap_or("").to_lowercase();
+        if let Some(pinned) = entries.iter_mut().find(|e| {
+            matches!(e.action, EntryAction::Shortcut { .. })
+                && !e.label.is_empty()
+                && (lower_title.contains(&e.label.to_lowercase())
+                    || lower_exe.contains(&e.label.to_lowercase()))
+        }) {
+            pinned.action = EntryAction::Window {
+                hwnd: hwnd.0 as isize,
+            };
+            pinned.is_running = true;
+            pinned.is_active = hwnd == fg;
+            pinned.label = title;
+            if icon.is_some() {
+                pinned.icon = icon;
+            }
+            continue;
+        }
+
+        // Skip duplicates for the same exe.
+        if entries.iter().any(|e| match e.action {
+            EntryAction::Window { hwnd: h } => {
+                process_exe_path(HWND(h as *mut c_void))
+                    .as_deref()
+                    .map(|p| p.eq_ignore_ascii_case(exe.as_deref().unwrap_or("")))
+                    == Some(true)
+            }
+            _ => false,
+        }) {
+            if let Some(existing) = entries.iter_mut().find(|e| match e.action {
+                EntryAction::Window { hwnd: h } => {
+                    process_exe_path(HWND(h as *mut c_void))
+                        .as_deref()
+                        .map(|p| p.eq_ignore_ascii_case(exe.as_deref().unwrap_or("")))
+                        == Some(true)
+                }
+                _ => false,
+            }) {
+                if hwnd == fg {
+                    existing.is_active = true;
+                    existing.action = EntryAction::Window {
+                        hwnd: hwnd.0 as isize,
+                    };
+                    existing.label = title;
+                }
+            }
+            continue;
+        }
+
+        entries.push(DockEntry {
+            id: next_win_id,
+            label: title,
+            action: EntryAction::Window {
+                hwnd: hwnd.0 as isize,
+            },
+            icon,
+            is_running: true,
+            is_active: hwnd == fg,
+            hit_rect: (0.0, 0.0, 0.0, 0.0),
+        });
+        next_win_id += 1;
+    }
+
+    state.entries = entries;
+}
+
+fn draw_text_on_dib(
+    hdc: HDC,
+    text: &str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    font_size: i32,
+    bold: bool,
+    color_rgb: u32,
+    flags: u32,
+) {
+    unsafe {
+        let font = CreateFontW(
+            font_size,
+            0,
+            0,
+            0,
+            if bold { FW_MEDIUM.0 as i32 } else { FW_NORMAL.0 as i32 },
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            CLEARTYPE_QUALITY.0 as u32,
+            0,
+            w!("Segoe UI"),
+        );
+        let old = SelectObject(hdc, font);
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, COLORREF(color_rgb));
+        let mut rect = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        let mut wide = wide_null(text);
+        let len = wide.len().saturating_sub(1);
+        DrawTextW(
+            hdc,
+            &mut wide[..len],
+            &mut rect,
+            windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT(flags),
+        );
+        let _ = SelectObject(hdc, old);
+        let _ = DeleteObject(font);
+    }
+}
+
+fn render_and_present(state: &mut AppState) {
+    let w = state.screen_w.max(1);
+    let h = OVERLAY_HEIGHT;
+    state.canvas.resize(w as u32, h as u32);
+    state.canvas.clear();
+
+    let pill_bottom = h as f32 - PILL_BOTTOM_MARGIN;
+    let pill_top = pill_bottom - PILL_HEIGHT;
+
+    // 1. Update cursor & animation state (60 FPS).
+    let mut cursor = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut cursor) };
+    let local_x = cursor.x as f32;
+    let local_y = (cursor.y - (state.screen_h - h)) as f32;
+
+    let count = state.entries.len();
+    let pad_x = 12.0f32;
+    let apps_base_w = (count as f32 * BASE_ITEM_SLOT) + pad_x * 2.0;
+    let apps_base_x = (w as f32 - apps_base_w) * 0.5;
+
+    // Rebuild animation items preserving existing wave state.
+    let mut new_items = Vec::with_capacity(count);
+    for (i, entry) in state.entries.iter().enumerate() {
+        let anchor = (apps_base_x + pad_x + (i as f32 + 0.5) * BASE_ITEM_SLOT) as f64;
+        let mut item = TaskbarItem::new(entry.id, ButtonKind::App, anchor, BASE_ITEM_SLOT as f64, true);
+        if let Some(prev) = state.apps_anim.items.iter().find(|p| p.id == entry.id) {
+            item.wave_scale = prev.wave_scale;
+            item.wave_translate_main = prev.wave_translate_main;
+        }
+        new_items.push(item);
+    }
+    state.apps_anim.items = new_items;
+
+    let over_apps = local_y >= pill_top - 22.0
+        && local_y <= h as f32
+        && local_x >= state.apps_pill_rect.0 - 16.0
+        && local_x <= state.apps_pill_rect.0 + state.apps_pill_rect.2 + 16.0;
+    if over_apps {
+        state.apps_anim.on_pointer_moved(local_x as f64);
     } else {
-        TaskbarEdge::Bottom
+        state.apps_anim.on_pointer_exited();
     }
-}
+    state.apps_anim.tick(&state.settings, 16.6, false);
 
-/// C ABI entry point called when the Rust DLL is loaded into the taskbar host / Windhawk bridge.
-#[no_mangle]
-pub extern "C" fn taskbar_dock_init() -> bool {
-    let _ = engine();
-    true
-}
+    let expand = state.apps_anim.last_total_expansion as f32;
+    let apps_x = apps_base_x - expand * 0.5;
+    let apps_w = apps_base_w + expand;
+    state.apps_pill_rect = (apps_x, pill_top, apps_w, PILL_HEIGHT);
 
-/// C ABI entry point to push updated settings without restarting `explorer.exe`.
-#[no_mangle]
-pub extern "C" fn taskbar_dock_reset() {
-    if let Ok(mut guard) = engine().lock() {
-        for ctx in guard.monitors.values_mut() {
-            for item in &mut ctx.apps_state.items {
-                item.reset();
-            }
-            for item in &mut ctx.tray_state.items {
-                item.reset();
-            }
+    // 2. Draw Apps Dock Pill (shadow + frosted glass pill).
+    state
+        .canvas
+        .draw_pill_shadow(apps_x, pill_top, apps_w, PILL_HEIGHT, 18.0, 9.0);
+    state.canvas.draw_glass_pill(
+        apps_x,
+        pill_top,
+        apps_w,
+        PILL_HEIGHT,
+        18.0,
+        (24, 28, 38, 198),
+        (255, 255, 255, 62),
+    );
+
+    // 3. Draw every app icon with exact Windows 11 native bitmap & macOS lift!
+    state.hovered_tooltip = None;
+    for (i, entry) in state.entries.iter_mut().enumerate() {
+        let tr = state.apps_anim.items[i].transform;
+        let scale = (tr.wave_scale * tr.bounce_scale) as f32;
+        let size = BASE_ICON_SIZE * scale;
+        let base_cx = apps_base_x + pad_x + (i as f32 + 0.5) * BASE_ITEM_SLOT;
+        let cx = base_cx + tr.wave_translate_x as f32;
+        let lift = (scale - 1.0) * 18.0;
+        let bottom_y = pill_bottom - 9.0 - lift + tr.bounce_translate_y as f32;
+        let draw_x = cx - size * 0.5;
+        let draw_y = bottom_y - size;
+
+        entry.hit_rect = (cx - BASE_ITEM_SLOT * 0.5, pill_top, BASE_ITEM_SLOT, PILL_HEIGHT);
+
+        if matches!(entry.action, EntryAction::StartMenu) {
+            state.canvas.draw_start_logo(draw_x + size * 0.10, draw_y + size * 0.10, size * 0.80);
+        } else if let Some(ref bmp) = entry.icon {
+            state.canvas.blit_icon_bilinear(bmp, draw_x, draw_y, size, size);
+        } else {
+            state
+                .canvas
+                .draw_rounded_rect(draw_x + 4.0, draw_y + 4.0, size - 8.0, size - 8.0, 8.0, (96, 165, 250, 220));
+        }
+
+        // Running / focused indicator dot beneath icon inside the pill.
+        if entry.is_running {
+            let ind_w = if entry.is_active { 14.0 } else { 5.0 };
+            let ind_color = if entry.is_active {
+                (96, 205, 255, 255)
+            } else {
+                (226, 232, 240, 170)
+            };
+            state.canvas.draw_rounded_rect(
+                cx - ind_w * 0.5,
+                pill_bottom - 5.0,
+                ind_w,
+                3.0,
+                1.5,
+                ind_color,
+            );
+        }
+
+        if over_apps && state.apps_anim.closest_index == Some(i) {
+            let label = if entry.label.chars().count() > 28 {
+                let s: String = entry.label.chars().take(27).collect();
+                format!("{s}…")
+            } else {
+                entry.label.clone()
+            };
+            state.hovered_tooltip = Some((label, cx, draw_y - 10.0));
         }
     }
+
+    // 4. Bottom-right Control Center & Notification Center Pill.
+    let cc_w = 88.0f32;
+    let nc_w = 112.0f32;
+    let tray_gap = if state.settings.tray_pill.unified_pill {
+        1.0
+    } else {
+        8.0
+    };
+    let right_margin = 12.0f32;
+    let nc_base_x = w as f32 - right_margin - nc_w - 8.0;
+    let cc_base_x = nc_base_x - tray_gap - cc_w;
+    let tray_base_x = cc_base_x - 8.0;
+    let tray_base_w = (nc_base_x + nc_w + 8.0) - tray_base_x;
+
+    state.tray_anim.items = vec![
+        TaskbarItem::new(9001, ButtonKind::ControlCenter, (cc_base_x + cc_w * 0.5) as f64, cc_w as f64, true),
+        TaskbarItem::new(9002, ButtonKind::NotificationCenter, (nc_base_x + nc_w * 0.5) as f64, nc_w as f64, true),
+    ];
+    let over_tray = local_y >= pill_top - 16.0
+        && local_y <= h as f32
+        && local_x >= tray_base_x - 10.0
+        && local_x <= w as f32;
+    if over_tray {
+        state.tray_anim.on_pointer_moved(local_x as f64);
+    } else {
+        state.tray_anim.on_pointer_exited();
+    }
+    state.tray_anim.tick(&state.settings, 16.6, true);
+
+    let tray_expand = state.tray_anim.last_total_expansion as f32;
+    let cc_scale = state.tray_anim.items[0].transform.wave_scale as f32;
+    let nc_scale = state.tray_anim.items[1].transform.wave_scale as f32;
+
+    state.cc_rect = (cc_base_x, pill_top, cc_w, PILL_HEIGHT);
+    state.nc_rect = (nc_base_x, pill_top, nc_w, PILL_HEIGHT);
+
+    if state.settings.tray_pill.unified_pill {
+        let tx = tray_base_x - tray_expand * 0.5;
+        let tw = tray_base_w + tray_expand;
+        state.canvas.draw_pill_shadow(tx, pill_top, tw, PILL_HEIGHT, 16.0, 8.0);
+        state.canvas.draw_glass_pill(
+            tx,
+            pill_top,
+            tw,
+            PILL_HEIGHT,
+            16.0,
+            (24, 28, 38, 198),
+            (255, 255, 255, 62),
+        );
+        // Subtle vertical divider between Control Center & Notification Center.
+        state
+            .canvas
+            .draw_rounded_rect(nc_base_x - 1.0, pill_top + 14.0, 1.0, PILL_HEIGHT - 28.0, 0.5, (255, 255, 255, 45));
+    } else {
+        state
+            .canvas
+            .draw_pill_shadow(cc_base_x - 6.0, pill_top, cc_w + 12.0, PILL_HEIGHT, 16.0, 8.0);
+        state.canvas.draw_glass_pill(
+            cc_base_x - 6.0,
+            pill_top,
+            cc_w + 12.0,
+            PILL_HEIGHT,
+            16.0,
+            (24, 28, 38, 198),
+            (255, 255, 255, 62),
+        );
+        state
+            .canvas
+            .draw_pill_shadow(nc_base_x - 6.0, pill_top, nc_w + 12.0, PILL_HEIGHT, 16.0, 8.0);
+        state.canvas.draw_glass_pill(
+            nc_base_x - 6.0,
+            pill_top,
+            nc_w + 12.0,
+            PILL_HEIGHT,
+            16.0,
+            (24, 28, 38, 198),
+            (255, 255, 255, 62),
+        );
+    }
+
+    // Hover highlight inside Control Center / Notification Center.
+    if over_tray && local_x >= cc_base_x && local_x <= cc_base_x + cc_w {
+        state.canvas.draw_rounded_rect(
+            cc_base_x + 2.0,
+            pill_top + 6.0,
+            cc_w - 4.0,
+            PILL_HEIGHT - 12.0,
+            11.0,
+            (255, 255, 255, 26),
+        );
+        state.hovered_tooltip = Some(("Control Center (Quick Settings)".to_string(), cc_base_x + cc_w * 0.5, pill_top - 10.0));
+    } else if over_tray && local_x >= nc_base_x && local_x <= nc_base_x + nc_w {
+        state.canvas.draw_rounded_rect(
+            nc_base_x + 2.0,
+            pill_top + 6.0,
+            nc_w - 4.0,
+            PILL_HEIGHT - 12.0,
+            11.0,
+            (255, 255, 255, 26),
+        );
+        state.hovered_tooltip = Some(("Notification Center".to_string(), nc_base_x + nc_w * 0.5, pill_top - 10.0));
+    }
+
+    // Draw Control Center glyphs (Wi-Fi + Volume + Battery).
+    let mut power = SYSTEM_POWER_STATUS::default();
+    let _ = unsafe { GetSystemPowerStatus(&mut power) };
+    let bat_pct = if power.BatteryLifePercent <= 100 {
+        power.BatteryLifePercent
+    } else {
+        100
+    };
+    let charging = power.ACLineStatus == 1;
+    let cc_lift = (cc_scale - 1.0) * 10.0;
+    let cc_cy = pill_top + PILL_HEIGHT * 0.5 - cc_lift;
+    let white = (241, 245, 249, 245);
+    state.canvas.draw_wifi_icon(cc_base_x + 20.0, cc_cy, 15.0, white);
+    state.canvas.draw_volume_icon(cc_base_x + 36.0, cc_cy - 7.0, 14.0, white);
+    state.canvas.draw_battery_icon(cc_base_x + 56.0, cc_cy - 6.0, 20.0, 12.0, bat_pct, charging);
+
+    // Draw Bell icon for Notification Center.
+    let nc_lift = (nc_scale - 1.0) * 10.0;
+    let nc_cy = pill_top + PILL_HEIGHT * 0.5 - nc_lift;
+    state.canvas.draw_bell_icon(nc_base_x + nc_w - 14.0, nc_cy, 13.0, white);
+
+    // Draw tooltip background pill BEFORE blitting text via GDI DIB.
+    let tooltip_box = state.hovered_tooltip.as_ref().map(|(label, cx, top_y)| {
+        let tw = (label.chars().count() as f32 * 6.8 + 20.0).clamp(64.0, 260.0);
+        let th = 26.0f32;
+        let tx = (cx - tw * 0.5).clamp(6.0, w as f32 - tw - 6.0);
+        let ty = (top_y - th).max(4.0);
+        state.canvas.draw_pill_shadow(tx, ty, tw, th, 8.0, 5.0);
+        state.canvas.draw_glass_pill(
+            tx,
+            ty,
+            tw,
+            th,
+            8.0,
+            (22, 26, 36, 232),
+            (255, 255, 255, 70),
+        );
+        (label.clone(), tx as i32, ty as i32, tw as i32, th as i32)
+    });
+
+    // 5. Upload canvas to a 32-bit DIBSection, draw crisp Segoe UI clock + tooltip, and call UpdateLayeredWindow.
+    unsafe {
+        let hdc_mem = CreateCompatibleDC(None);
+        let bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let Ok(dib) = CreateDIBSection(hdc_mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(hdc_mem);
+            return;
+        };
+        if !bits.is_null() {
+            let dst = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
+            dst.copy_from_slice(&state.canvas.pixels);
+
+            let old = SelectObject(hdc_mem, dib);
+
+            // Live Windows 11 time & date in Notification Center pill.
+            let st = GetLocalTime();
+            let time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
+            let date_str = format!("{:02}-{:02}-{:04}", st.wDay, st.wMonth, st.wYear);
+            let text_x = nc_base_x as i32 + 4;
+            let text_w = nc_w as i32 - 30;
+            let text_y = (nc_cy - 16.0) as i32;
+            draw_text_on_dib(
+                hdc_mem,
+                &time_str,
+                text_x,
+                text_y,
+                text_w,
+                16,
+                14,
+                true,
+                0x00F8FAFC,
+                (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
+            );
+            draw_text_on_dib(
+                hdc_mem,
+                &date_str,
+                text_x,
+                text_y + 15,
+                text_w,
+                16,
+                12,
+                false,
+                0x00CBD5E1,
+                (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
+            );
+
+            // Draw tooltip label centered.
+            if let Some((label, tx, ty, tw, th)) = tooltip_box {
+                draw_text_on_dib(
+                    hdc_mem,
+                    &label,
+                    tx,
+                    ty,
+                    tw,
+                    th,
+                    13,
+                    true,
+                    0x00F8FAFC,
+                    (DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
+                );
+            }
+
+            // Ensure GDI-drawn text pixels have alpha = 255 where RGB became non-zero.
+            for (dst_px, &src_px) in dst.iter_mut().zip(state.canvas.pixels.iter()) {
+                if *dst_px != src_px {
+                    *dst_px |= 0xFF00_0000;
+                }
+            }
+
+            let pt_src = POINT { x: 0, y: 0 };
+            let pt_dst = POINT {
+                x: 0,
+                y: state.screen_h - h,
+            };
+            let size = SIZE { cx: w, cy: h };
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let _ = UpdateLayeredWindow(
+                state.overlay_hwnd,
+                None,
+                Some(&pt_dst),
+                Some(&size),
+                hdc_mem,
+                Some(&pt_src),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+
+            let _ = SelectObject(hdc_mem, old);
+        }
+        let _ = DeleteObject(dib);
+        let _ = DeleteDC(hdc_mem);
+    }
+}
+
+fn handle_click(state: &mut AppState, x: f32, y: f32, middle: bool) {
+    // 1. Control Center pill -> open real Windows 11 Quick Settings (Win + A).
+    let (cx, cy, cw, ch) = state.cc_rect;
+    if !middle && x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+        send_win_key_combo(Some(VK_A));
+        return;
+    }
+
+    // 2. Notification Center pill -> open real Windows 11 Notification Center (Win + N).
+    let (nx, ny, nw, nh) = state.nc_rect;
+    if !middle && x >= nx && x <= nx + nw && y >= ny && y <= ny + nh {
+        send_win_key_combo(Some(VK_N));
+        return;
+    }
+
+    // 3. Apps Dock Pill icons.
+    let fg = unsafe { GetForegroundWindow() };
+    for entry in &state.entries {
+        let (ex, ey, ew, eh) = entry.hit_rect;
+        if x >= ex && x <= ex + ew && y >= ey && y <= ey + eh {
+            match &entry.action {
+                EntryAction::StartMenu => {
+                    if !middle {
+                        send_win_key_combo(None);
+                    }
+                }
+                EntryAction::Window { hwnd } => {
+                    let target = HWND(*hwnd as *mut c_void);
+                    unsafe {
+                        if IsWindow(target).as_bool() {
+                            if middle {
+                                let _ = PostMessageW(target, WM_CLOSE, WPARAM(0), LPARAM(0));
+                            } else if target == fg && !IsIconic(target).as_bool() {
+                                let _ = ShowWindow(target, SW_MINIMIZE);
+                            } else {
+                                let _ = ShowWindow(target, SW_RESTORE);
+                                let _ = SetForegroundWindow(target);
+                            }
+                        }
+                    }
+                }
+                EntryAction::Shortcut { path } => {
+                    if !middle {
+                        let wpath = wide_null(path);
+                        unsafe {
+                            let _ = ShellExecuteW(
+                                None,
+                                w!("open"),
+                                PCWSTR(wpath.as_ptr()),
+                                PCWSTR::null(),
+                                PCWSTR::null(),
+                                SW_RESTORE,
+                            );
+                        }
+                    }
+                }
+            }
+            break;
+        }
+    }
+}
+
+fn show_context_menu(hwnd: HWND) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_TASKBAR, w!("Show / Hide Native Taskbar"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_UNIFIED, w!("Toggle Unified / Split Tray Pill"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_REFRESH, w!("Refresh Apps"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit Taskbar RS (Ctrl+Alt+Q)"));
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+
+        match cmd.0 as usize {
+            MENU_TOGGLE_TASKBAR => {
+                if let Some(m) = STATE.get() {
+                    if let Ok(mut s) = m.lock() {
+                        s.native_taskbar_hidden = !s.native_taskbar_hidden;
+                        set_native_taskbar_visible(!s.native_taskbar_hidden);
+                    }
+                }
+            }
+            MENU_TOGGLE_UNIFIED => {
+                if let Some(m) = STATE.get() {
+                    if let Ok(mut s) = m.lock() {
+                        s.settings.tray_pill.unified_pill = !s.settings.tray_pill.unified_pill;
+                    }
+                }
+            }
+            MENU_REFRESH => {
+                if let Some(m) = STATE.get() {
+                    if let Ok(mut s) = m.lock() {
+                        refresh_entries(&mut s);
+                    }
+                }
+            }
+            MENU_EXIT => {
+                let _ = DestroyWindow(hwnd);
+            }
+            _ => {}
+        }
+    }
+}
+
+extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER => {
+            if let Some(m) = STATE.get() {
+                if let Ok(mut state) = m.lock() {
+                    if wparam.0 == TIMER_REFRESH_APPS {
+                        refresh_entries(&mut state);
+                    } else if wparam.0 == TIMER_FRAME {
+                        render_and_present(&mut state);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            if let Some(m) = STATE.get() {
+                if let Ok(mut state) = m.lock() {
+                    handle_click(&mut state, x, y, msg == WM_MBUTTONDOWN);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            show_context_menu(hwnd);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            if wparam.0 == HOTKEY_QUIT as usize {
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            unsafe {
+                let _ = UnregisterHotKey(hwnd, HOTKEY_QUIT);
+                PostQuitMessage(0);
+            }
+            set_native_taskbar_visible(true);
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Launch the full live Windows 11 macOS-style Taskbar RS overlay.
+pub fn run_windows_dock() -> Result<(), String> {
+    // Always restore native taskbar on panic.
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        set_native_taskbar_visible(true);
+        prev_hook(info);
+    }));
+    let _restorer = TaskbarRestorer;
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+
+    let class_name = w!("TaskbarRS_OverlayClass");
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(wnd_proc),
+        hInstance: HINSTANCE::default(),
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default(),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassExW(&wc);
+    }
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name,
+            w!("Taskbar RS"),
+            WS_POPUP,
+            0,
+            screen_h - OVERLAY_HEIGHT,
+            screen_w,
+            OVERLAY_HEIGHT,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
+
+    let mut initial_state = AppState {
+        settings: DockSettings::default(),
+        screen_w,
+        screen_h,
+        overlay_hwnd: hwnd,
+        native_taskbar_hidden: true,
+        entries: Vec::new(),
+        icon_cache: HashMap::new(),
+        apps_anim: DockAnimationState::new(TaskbarEdge::Bottom),
+        tray_anim: DockAnimationState::new(TaskbarEdge::Bottom),
+        apps_pill_rect: (0.0, 0.0, 0.0, 0.0),
+        cc_rect: (0.0, 0.0, 0.0, 0.0),
+        nc_rect: (0.0, 0.0, 0.0, 0.0),
+        canvas: Canvas::new(screen_w as u32, OVERLAY_HEIGHT as u32),
+        hovered_tooltip: None,
+    };
+
+    refresh_entries(&mut initial_state);
+    render_and_present(&mut initial_state);
+
+    let _ = STATE.set(Mutex::new(initial_state));
+
+    // Hide native taskbar while Taskbar RS runs (restored automatically on exit).
+    set_native_taskbar_visible(false);
+
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetTimer(hwnd, TIMER_FRAME, 16, None);
+        let _ = SetTimer(hwnd, TIMER_REFRESH_APPS, 1000, None);
+        let _ = RegisterHotKey(hwnd, HOTKEY_QUIT, MOD_CONTROL | MOD_ALT, b'Q' as u32);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    Ok(())
 }

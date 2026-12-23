@@ -1,4 +1,5 @@
 pub mod config;
+pub mod win_canvas;
 #[cfg(windows)]
 pub mod windows;
 
@@ -9,7 +10,6 @@ use dock_anim_core::{
 use std::collections::HashMap;
 
 /// XAML target descriptors for Windows 11 `Taskbar.View.dll`.
-/// Icons are never swapped or replaced: transforms and pill borders wrap native elements.
 pub const XAML_APPS_HOST_SELECTORS: &[&str] = &[
     "Taskbar.TaskbarFrameRepeater",
     "Taskbar.TaskbarItemHost",
@@ -44,7 +44,6 @@ impl MonitorDockContext {
         self.tray_state.edge = edge;
     }
 
-    /// Register a native taskbar item using its original element ID and OS icon.
     pub fn upsert_native_item(
         &mut self,
         settings: &DockSettings,
@@ -82,7 +81,6 @@ impl MonitorDockContext {
         kind
     }
 
-    /// Advance both the apps dock animation and bottom-right tray pill animation.
     pub fn tick(&mut self, settings: &DockSettings, dt_ms: f64) {
         self.apps_state.tick(settings, dt_ms, false);
         if settings.tray_pill.hover_effect_enabled {
@@ -90,8 +88,6 @@ impl MonitorDockContext {
         }
     }
 
-    /// Compute the floating glass pill bounds for the apps dock and the bottom-right
-    /// Control Center & Notification Center area.
     pub fn compute_pill_frame(
         &self,
         settings: &DockSettings,
@@ -154,7 +150,6 @@ impl MonitorDockContext {
     }
 }
 
-/// Multi-monitor engine mirroring `g_contexts` in Taskbar Dock Animation Plus.
 #[derive(Debug, Default)]
 pub struct TaskbarDockEngine {
     pub settings: DockSettings,

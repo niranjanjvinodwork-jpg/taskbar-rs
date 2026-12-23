@@ -1,0 +1,388 @@
+//! Pure-Rust premultiplied BGRA canvas renderer for smooth, anti-aliased
+//! dock pills, soft drop shadows, bilinear-scaled native Windows 11 icons,
+//! and crisp vector tray icons (Start, Wi-Fi, Volume, Battery, Bell).
+
+#[derive(Debug, Clone)]
+pub struct IconBitmap {
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied BGRA pixels (`0xAARRGGBB` in little-endian u32).
+    pub pixels: Vec<u32>,
+}
+
+impl IconBitmap {
+    pub fn empty(size: u32) -> Self {
+        Self {
+            width: size,
+            height: size,
+            pixels: vec![0; (size * size) as usize],
+        }
+    }
+}
+
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied BGRA pixels (`0xAARRGGBB` on little-endian Windows DIB).
+    pub pixels: Vec<u32>,
+}
+
+impl Canvas {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![0; (width as usize).saturating_mul(height as usize)],
+        }
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if self.width != width || self.height != height {
+            self.width = width;
+            self.height = height;
+            self.pixels
+                .resize((width as usize).saturating_mul(height as usize), 0);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.pixels.fill(0);
+    }
+
+    #[inline]
+    pub fn blend_pixel(&mut self, x: i32, y: i32, b: u8, g: u8, r: u8, a: u8) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 || a == 0 {
+            return;
+        }
+        let idx = (y as usize) * (self.width as usize) + (x as usize);
+        let src_a = a as f32 / 255.0;
+        let inv_a = 1.0 - src_a;
+
+        let dst = self.pixels[idx];
+        let dst_b = (dst & 0xFF) as f32;
+        let dst_g = ((dst >> 8) & 0xFF) as f32;
+        let dst_r = ((dst >> 16) & 0xFF) as f32;
+        let dst_a = ((dst >> 24) & 0xFF) as f32;
+
+        // Premultiplied source-over compositing.
+        let out_b = (b as f32 * src_a + dst_b * inv_a).clamp(0.0, 255.0) as u32;
+        let out_g = (g as f32 * src_a + dst_g * inv_a).clamp(0.0, 255.0) as u32;
+        let out_r = (r as f32 * src_a + dst_r * inv_a).clamp(0.0, 255.0) as u32;
+        let out_a = (a as f32 + dst_a * inv_a).clamp(0.0, 255.0) as u32;
+
+        self.pixels[idx] = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
+    }
+
+    #[inline]
+    fn blend_premul(&mut self, x: i32, y: i32, pb: f32, pg: f32, pr: f32, pa: f32) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 || pa <= 0.001 {
+            return;
+        }
+        let idx = (y as usize) * (self.width as usize) + (x as usize);
+        let inv_a = 1.0 - (pa / 255.0).clamp(0.0, 1.0);
+
+        let dst = self.pixels[idx];
+        let dst_b = (dst & 0xFF) as f32;
+        let dst_g = ((dst >> 8) & 0xFF) as f32;
+        let dst_r = ((dst >> 16) & 0xFF) as f32;
+        let dst_a = ((dst >> 24) & 0xFF) as f32;
+
+        let out_b = (pb + dst_b * inv_a).clamp(0.0, 255.0) as u32;
+        let out_g = (pg + dst_g * inv_a).clamp(0.0, 255.0) as u32;
+        let out_r = (pr + dst_r * inv_a).clamp(0.0, 255.0) as u32;
+        let out_a = (pa + dst_a * inv_a).clamp(0.0, 255.0) as u32;
+
+        self.pixels[idx] = (out_a << 24) | (out_r << 16) | (out_g << 8) | out_b;
+    }
+
+    /// Signed distance to a rounded rectangle centered at `(cx, cy)`.
+    #[inline]
+    fn rounded_rect_sdf(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+        let qx = (px - cx).abs() - hw + r;
+        let qy = (py - cy).abs() - hh + r;
+        let out_x = qx.max(0.0);
+        let out_y = qy.max(0.0);
+        (out_x * out_x + out_y * out_y).sqrt() + qx.max(qy).min(0.0) - r
+    }
+
+    /// Soft shadow underneath a floating glass pill.
+    pub fn draw_pill_shadow(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, spread: f32) {
+        let r = radius.min(w * 0.5).min(h * 0.5);
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5 + 3.0;
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+
+        let min_x = (x - spread).floor().max(0.0) as i32;
+        let max_x = (x + w + spread).ceil().min(self.width as f32) as i32;
+        let min_y = (y - spread + 2.0).floor().max(0.0) as i32;
+        let max_y = (y + h + spread + 4.0).ceil().min(self.height as f32) as i32;
+
+        for py in min_y..max_y {
+            for px in min_x..max_x {
+                let d = Self::rounded_rect_sdf(px as f32 + 0.5, py as f32 + 0.5, cx, cy, hw, hh, r);
+                if d < spread {
+                    let norm = ((spread - d) / spread).clamp(0.0, 1.0);
+                    let a = (norm * norm * 92.0) as u8;
+                    self.blend_pixel(px, py, 0, 0, 0, a);
+                }
+            }
+        }
+    }
+
+    /// Anti-aliased translucent glass pill with crisp 1px border and subtle top highlight.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_glass_pill(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        fill_rgba: (u8, u8, u8, u8),
+        border_rgba: (u8, u8, u8, u8),
+    ) {
+        let r = radius.min(w * 0.5).min(h * 0.5);
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+
+        let min_x = (x - 2.0).floor().max(0.0) as i32;
+        let max_x = (x + w + 2.0).ceil().min(self.width as f32) as i32;
+        let min_y = (y - 2.0).floor().max(0.0) as i32;
+        let max_y = (y + h + 2.0).ceil().min(self.height as f32) as i32;
+
+        for py in min_y..max_y {
+            let fy = py as f32 + 0.5;
+            // Subtle vertical sheen brighter near the top edge.
+            let t = ((fy - y) / h.max(1.0)).clamp(0.0, 1.0);
+            let highlight = (1.0 - t) * 14.0;
+            for px in min_x..max_x {
+                let d = Self::rounded_rect_sdf(px as f32 + 0.5, fy, cx, cy, hw, hh, r);
+                if d < 1.0 {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        let fr = (fill_rgba.0 as f32 + highlight).min(255.0) as u8;
+                        let fg = (fill_rgba.1 as f32 + highlight).min(255.0) as u8;
+                        let fb = (fill_rgba.2 as f32 + highlight).min(255.0) as u8;
+                        let fa = (fill_rgba.3 as f32 * cov) as u8;
+                        self.blend_pixel(px, py, fb, fg, fr, fa);
+                    }
+                    // 1px outer crisp border ring.
+                    let ring = (1.0 - (d + 0.5).abs()).clamp(0.0, 1.0);
+                    if ring > 0.0 {
+                        let ba = (border_rgba.3 as f32 * ring) as u8;
+                        self.blend_pixel(
+                            px,
+                            py,
+                            border_rgba.2,
+                            border_rgba.1,
+                            border_rgba.0,
+                            ba,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Filled anti-aliased rounded pill/dot (for active app indicators & separators).
+    pub fn draw_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        rgba: (u8, u8, u8, u8),
+    ) {
+        let r = radius.min(w * 0.5).min(h * 0.5);
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+
+        let min_x = (x - 1.5).floor().max(0.0) as i32;
+        let max_x = (x + w + 1.5).ceil().min(self.width as f32) as i32;
+        let min_y = (y - 1.5).floor().max(0.0) as i32;
+        let max_y = (y + h + 1.5).ceil().min(self.height as f32) as i32;
+
+        for py in min_y..max_y {
+            for px in min_x..max_x {
+                let d = Self::rounded_rect_sdf(px as f32 + 0.5, py as f32 + 0.5, cx, cy, hw, hh, r);
+                let cov = (0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let a = (rgba.3 as f32 * cov) as u8;
+                    self.blend_pixel(px, py, rgba.2, rgba.1, rgba.0, a);
+                }
+            }
+        }
+    }
+
+    /// Draw an exact native Windows 11 `IconBitmap` with smooth bilinear filtering.
+    pub fn blit_icon_bilinear(&mut self, icon: &IconBitmap, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32) {
+        if icon.width == 0 || icon.height == 0 || dst_w <= 0.0 || dst_h <= 0.0 {
+            return;
+        }
+        let sw = icon.width as i32;
+        let sh = icon.height as i32;
+
+        let min_x = dst_x.floor().max(0.0) as i32;
+        let max_x = (dst_x + dst_w).ceil().min(self.width as f32) as i32;
+        let min_y = dst_y.floor().max(0.0) as i32;
+        let max_y = (dst_y + dst_h).ceil().min(self.height as f32) as i32;
+
+        let scale_x = icon.width as f32 / dst_w;
+        let scale_y = icon.height as f32 / dst_h;
+
+        let sample = |ix: i32, iy: i32| -> (f32, f32, f32, f32) {
+            let cx = ix.clamp(0, sw - 1) as usize;
+            let cy = iy.clamp(0, sh - 1) as usize;
+            let p = icon.pixels[cy * icon.width as usize + cx];
+            (
+                (p & 0xFF) as f32,
+                ((p >> 8) & 0xFF) as f32,
+                ((p >> 16) & 0xFF) as f32,
+                ((p >> 24) & 0xFF) as f32,
+            )
+        };
+
+        for py in min_y..max_y {
+            let sy = (py as f32 + 0.5 - dst_y) * scale_y - 0.5;
+            let iy = sy.floor() as i32;
+            let fy = sy - iy as f32;
+            for px in min_x..max_x {
+                let sx = (px as f32 + 0.5 - dst_x) * scale_x - 0.5;
+                let ix = sx.floor() as i32;
+                let fx = sx - ix as f32;
+
+                let p00 = sample(ix, iy);
+                let p10 = sample(ix + 1, iy);
+                let p01 = sample(ix, iy + 1);
+                let p11 = sample(ix + 1, iy + 1);
+
+                let w00 = (1.0 - fx) * (1.0 - fy);
+                let w10 = fx * (1.0 - fy);
+                let w01 = (1.0 - fx) * fy;
+                let w11 = fx * fy;
+
+                let pb = p00.0 * w00 + p10.0 * w10 + p01.0 * w01 + p11.0 * w11;
+                let pg = p00.1 * w00 + p10.1 * w10 + p01.1 * w01 + p11.1 * w11;
+                let pr = p00.2 * w00 + p10.2 * w10 + p01.2 * w01 + p11.2 * w11;
+                let pa = p00.3 * w00 + p10.3 * w10 + p01.3 * w01 + p11.3 * w11;
+
+                self.blend_premul(px, py, pb, pg, pr, pa);
+            }
+        }
+    }
+
+    /// Draw the crisp Windows 11 4-tile Start icon inside the given square box.
+    pub fn draw_start_logo(&mut self, x: f32, y: f32, size: f32) {
+        let gap = (size * 0.08).max(1.5);
+        let tile = (size - gap) * 0.5;
+        let r = (size * 0.08).max(1.5);
+        self.draw_rounded_rect(x, y, tile, tile, r, (96, 205, 255, 255));
+        self.draw_rounded_rect(x + tile + gap, y, tile, tile, r, (56, 182, 250, 255));
+        self.draw_rounded_rect(x, y + tile + gap, tile, tile, r, (32, 148, 232, 255));
+        self.draw_rounded_rect(x + tile + gap, y + tile + gap, tile, tile, r, (16, 128, 216, 255));
+    }
+
+    /// Draw a minimal anti-aliased Wi-Fi icon for the Control Center pill.
+    pub fn draw_wifi_icon(&mut self, cx: f32, cy: f32, size: f32, rgba: (u8, u8, u8, u8)) {
+        // Bottom dot
+        self.draw_rounded_rect(cx - 1.5, cy + size * 0.25, 3.0, 3.0, 1.5, rgba);
+        // Two curved arcs approximated with ring segment check
+        let origin_y = cy + size * 0.34;
+        for &(rad, thick) in &[(size * 0.30, 1.5), (size * 0.54, 1.5)] {
+            let max_r = rad + thick + 1.0;
+            let min_x = (cx - max_r).floor() as i32;
+            let max_x = (cx + max_r).ceil() as i32;
+            let min_y = (origin_y - max_r).floor() as i32;
+            let max_y = (origin_y + 1.0).ceil() as i32;
+            for py in min_y..max_y {
+                for px in min_x..max_x {
+                    let dx = px as f32 + 0.5 - cx;
+                    let dy = py as f32 + 0.5 - origin_y;
+                    if dy > 0.0 || dx.abs() > (-dy) * 1.15 {
+                        continue;
+                    }
+                    let d = (dx * dx + dy * dy).sqrt();
+                    let edge = (thick * 0.5) - (d - rad).abs();
+                    let cov = (edge + 0.5).clamp(0.0, 1.0);
+                    if cov > 0.0 {
+                        self.blend_pixel(
+                            px,
+                            py,
+                            rgba.2,
+                            rgba.1,
+                            rgba.0,
+                            (rgba.3 as f32 * cov) as u8,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draw a crisp speaker icon for the Control Center pill.
+    pub fn draw_volume_icon(&mut self, x: f32, y: f32, size: f32, rgba: (u8, u8, u8, u8)) {
+        // Speaker body
+        self.draw_rounded_rect(x, y + size * 0.32, size * 0.34, size * 0.36, 1.0, rgba);
+        // Speaker cone
+        self.draw_rounded_rect(x + size * 0.25, y + size * 0.20, size * 0.26, size * 0.60, 1.5, rgba);
+        // Sound wave bar
+        self.draw_rounded_rect(x + size * 0.68, y + size * 0.30, 1.8, size * 0.40, 0.9, rgba);
+        self.draw_rounded_rect(x + size * 0.88, y + size * 0.18, 1.8, size * 0.64, 0.9, rgba);
+    }
+
+    /// Draw a crisp battery outline + live fill level for the Control Center pill.
+    pub fn draw_battery_icon(&mut self, x: f32, y: f32, w: f32, h: f32, pct: u8, charging: bool) {
+        let border = (230u8, 236u8, 245u8, 230u8);
+        // Outer shell
+        self.draw_rounded_rect(x, y, w, h, 2.5, (230, 236, 245, 70));
+        self.draw_rounded_rect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, 2.0, (24, 28, 36, 210));
+        // Terminal nub
+        self.draw_rounded_rect(x + w + 0.5, y + h * 0.28, 2.0, h * 0.44, 1.0, border);
+        // Inner charge bar
+        let inner_w = (w - 4.0) * (pct.clamp(0, 100) as f32 / 100.0);
+        let fill_color = if charging {
+            (74, 222, 128, 255)
+        } else if pct <= 20 {
+            (248, 113, 113, 255)
+        } else {
+            (241, 245, 249, 255)
+        };
+        if inner_w > 0.5 {
+            self.draw_rounded_rect(x + 2.0, y + 2.0, inner_w, h - 4.0, 1.2, fill_color);
+        }
+    }
+
+    /// Draw a crisp notification bell icon for the Notification Center pill.
+    pub fn draw_bell_icon(&mut self, cx: f32, cy: f32, size: f32, rgba: (u8, u8, u8, u8)) {
+        let s = size;
+        // Bell dome
+        self.draw_rounded_rect(cx - s * 0.30, cy - s * 0.34, s * 0.60, s * 0.56, s * 0.28, rgba);
+        // Bell skirt
+        self.draw_rounded_rect(cx - s * 0.40, cy + s * 0.14, s * 0.80, s * 0.14, s * 0.07, rgba);
+        // Clapper
+        self.draw_rounded_rect(cx - s * 0.11, cy + s * 0.30, s * 0.22, s * 0.14, s * 0.07, rgba);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_pill_renders_non_transparent_pixels() {
+        let mut c = Canvas::new(120, 60);
+        c.draw_pill_shadow(10.0, 10.0, 100.0, 40.0, 16.0, 6.0);
+        c.draw_glass_pill(10.0, 10.0, 100.0, 40.0, 16.0, (24, 28, 38, 190), (255, 255, 255, 65));
+        let center = c.pixels[(30 * 120 + 60) as usize];
+        let alpha = (center >> 24) & 0xFF;
+        assert!(alpha > 150, "center pixel should be translucent-opaque glass");
+        // Corner far outside pill should stay fully transparent (click-through).
+        assert_eq!(c.pixels[0], 0);
+    }
+}
