@@ -28,7 +28,7 @@ use windows::Win32::Graphics::Gdi::{
     GetDIBits, GetObjectW, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
     BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY,
     DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_MEDIUM,
-    FW_NORMAL, HBITMAP, HDC, HGDIOBJ, TRANSPARENT,
+    FW_NORMAL, HDC, HGDIOBJ, TRANSPARENT,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -401,7 +401,7 @@ extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> windows::Win
 fn refresh_entries(state: &mut AppState) {
     let fg = unsafe { GetForegroundWindow() };
     let mut enum_data = EnumData {
-        self_hwnd: state.overlay_hwnd,
+        self_hwnd: state.overlay_hwnd(),
         windows: Vec::new(),
     };
     unsafe {
