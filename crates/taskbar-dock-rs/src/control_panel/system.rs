@@ -393,11 +393,8 @@ impl SystemBackend {
 
     pub fn read_audio() -> Option<(u8, bool)> {
         #[cfg(target_os = "windows")]
-        {
-            std::thread::spawn(|| unsafe { win_audio::get_volume_and_mute() })
-                .join()
-                .ok()
-                .flatten()
+        unsafe {
+            win_audio::get_volume_and_mute()
         }
         #[cfg(target_os = "linux")]
         {
@@ -546,6 +543,19 @@ impl SystemBackend {
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = name;
+    }
+
+    pub fn disconnect_wifi() {
+        #[cfg(target_os = "windows")]
+        {
+            std::thread::spawn(win_queries::disconnect_wifi);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            std::thread::spawn(|| {
+                let _ = Command::new("nmcli").args(["device", "disconnect", "wlan0"]).output();
+            });
+        }
     }
 
     pub fn set_bluetooth(enabled: bool) {
@@ -793,10 +803,12 @@ if ($active -and $null -ne $active.CurrentBrightness) {
     }
 
     pub fn read_wifi() -> (Option<bool>, Option<String>, Vec<String>) {
-        let (mut wifi_on, _) = read_radio_states();
+        let mut wifi_on = None;
         let mut ssid = None;
+        let mut profile_name = None;
         let mut nets = Vec::new();
 
+        // Fast path: parse `netsh wlan show interfaces` directly (~25ms, no PowerShell cold start).
         if let Ok(out) = Command::new("netsh")
             .creation_flags(CREATE_NO_WINDOW)
             .args(["wlan", "show", "interfaces"])
@@ -804,35 +816,54 @@ if ($active -and $null -ne $active.CurrentBrightness) {
         {
             let text = String::from_utf8_lossy(&out.stdout);
             for line in text.lines() {
-                let l = line.trim();
-                let lower = l.to_ascii_lowercase();
-                if lower.starts_with("radio status") || lower.starts_with("software off") || lower.starts_with("hardware off") {
-                    if wifi_on.is_none() {
-                        if lower.contains("off") {
+                let Some((raw_key, raw_val)) = line.split_once(':') else {
+                    continue;
+                };
+                let key = raw_key.trim().to_ascii_lowercase();
+                let val = raw_val.trim();
+                let val_l = val.to_ascii_lowercase();
+                match key.as_str() {
+                    "state" => {
+                        if val_l.contains("connected") && !val_l.contains("disconnected") {
+                            wifi_on = Some(true);
+                        } else if val_l.contains("disconnected") && wifi_on.is_none() {
+                            wifi_on = Some(true);
+                        }
+                    }
+                    "ssid" => {
+                        if !val.is_empty() && ssid.is_none() {
+                            ssid = Some(val.to_string());
+                            wifi_on = Some(true);
+                        }
+                    }
+                    "profile" => {
+                        if !val.is_empty() && profile_name.is_none() {
+                            profile_name = Some(val.to_string());
+                        }
+                    }
+                    "radio status" => {
+                        if val_l.contains("off") {
                             wifi_on = Some(false);
-                        } else if lower.contains("on") {
+                        } else if val_l.contains("on") && wifi_on.is_none() {
                             wifi_on = Some(true);
                         }
                     }
-                } else if let Some(rest) = l.strip_prefix("State") {
-                    if let Some((_, val)) = rest.split_once(':') {
-                        let v = val.trim().to_ascii_lowercase();
-                        if v.contains("connected") && !v.contains("disconnected") {
-                            wifi_on = Some(true);
-                        } else if v.contains("disconnected") && wifi_on.is_none() {
-                            wifi_on = Some(true);
-                        }
-                    }
-                } else if l.starts_with("SSID") && !l.starts_with("BSSID") {
-                    if let Some((_, val)) = l.split_once(':') {
-                        let name = val.trim();
-                        if !name.is_empty() {
-                            ssid = Some(name.to_string());
-                            wifi_on = Some(true);
-                        }
-                    }
+                    _ => {}
                 }
             }
+        }
+
+        // If SSID is blank while connected, fall back to the active Profile name.
+        if ssid.is_none() && wifi_on == Some(true) {
+            if let Some(p) = profile_name {
+                ssid = Some(p);
+            }
+        }
+
+        // Only pay for PowerShell WinRT radio query when `netsh` couldn't determine on/off state.
+        if wifi_on.is_none() {
+            let (winrt_wifi, _) = read_radio_states();
+            wifi_on = winrt_wifi;
         }
 
         if wifi_on != Some(false) {
@@ -892,6 +923,13 @@ if ($active -and $null -ne $active.CurrentBrightness) {
         let _ = Command::new("netsh")
             .creation_flags(CREATE_NO_WINDOW)
             .args(["wlan", "connect", &format!("name={ssid}")])
+            .output();
+    }
+
+    pub fn disconnect_wifi() {
+        let _ = Command::new("netsh")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args(["wlan", "disconnect"])
             .output();
     }
 

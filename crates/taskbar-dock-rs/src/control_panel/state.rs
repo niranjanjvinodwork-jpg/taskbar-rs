@@ -460,7 +460,7 @@ impl AppState {
         let clamped = val.clamp(5.0, 100.0).round();
         let changed = (self.brightness - clamped).abs() >= 1.0;
         self.brightness = clamped;
-        if changed && self.last_brightness_write.elapsed() >= Duration::from_millis(80) {
+        if changed && self.last_brightness_write.elapsed() >= Duration::from_millis(35) {
             self.last_brightness_write = Instant::now();
             SystemBackend::set_brightness(clamped as u8);
         }
@@ -487,7 +487,7 @@ impl AppState {
     }
 
     pub fn sync_audio_if_due(&mut self, now: Instant) -> bool {
-        if self.dragging_volume || now.duration_since(self.last_audio_sync) < Duration::from_millis(350) {
+        if self.dragging_volume || now.duration_since(self.last_audio_sync) < Duration::from_millis(150) {
             return false;
         }
         self.last_audio_sync = now;

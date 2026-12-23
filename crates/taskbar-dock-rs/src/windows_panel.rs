@@ -358,11 +358,18 @@ impl PanelHost {
             }
             HoverId::SubItem(idx) => match self.state.view {
                 View::Wifi => {
-                    if let Some(n) = self.state.wifi_networks.get(idx).cloned() {
+                    if idx == 98 {
+                        system::SystemBackend::disconnect_wifi();
+                        self.state.wifi_name = "Not connected".into();
+                        self.state.trigger_background_sync();
+                    } else if idx == 97 {
+                        self.state.trigger_background_sync();
+                    } else if let Some(n) = self.state.wifi_networks.get(idx).cloned() {
                         self.state.wifi_on = true;
                         self.state.wifi_name = n.clone();
                         self.state.anim_wifi.set_target(1.0);
                         system::SystemBackend::connect_wifi(&n);
+                        self.state.trigger_background_sync();
                     }
                 }
                 View::Sound => {

@@ -440,17 +440,31 @@ fn refresh_entries(state: &mut AppState) {
             .join("User Pinned")
             .join("TaskBar");
         if let Ok(read_dir) = std::fs::read_dir(pinned_dir) {
+            let mut lnk_paths: Vec<PathBuf> = read_dir
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("lnk"))
+                        == Some(true)
+                })
+                .collect();
+            lnk_paths.sort_by(|a, b| {
+                a.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .cmp(
+                        &b.file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("")
+                            .to_lowercase(),
+                    )
+            });
+
             let mut next_id = 10u64;
-            for entry in read_dir.flatten() {
-                let path = entry.path();
-                if path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.eq_ignore_ascii_case("lnk"))
-                    != Some(true)
-                {
-                    continue;
-                }
+            for path in lnk_paths {
                 let name = path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -480,6 +494,62 @@ fn refresh_entries(state: &mut AppState) {
                 next_id += 1;
             }
         }
+    }
+
+    // Ensure File Explorer is always pinned right after Start with its exact native icon.
+    if !seen_keys.iter().any(|k| k.contains("explorer")) {
+        let explorer_exe = std::env::var("WINDIR")
+            .map(|d| format!("{d}\\explorer.exe"))
+            .unwrap_or_else(|_| "C:\\Windows\\explorer.exe".to_string());
+        let cache_key = format!("lnk:{}", explorer_exe.to_lowercase());
+        let icon = if let Some(cached) = state.icon_cache.get(&cache_key) {
+            Some(cached.clone())
+        } else {
+            let loaded = extract_icon_for_path(&explorer_exe);
+            if let Some(ref bmp) = loaded {
+                state.icon_cache.insert(cache_key.clone(), bmp.clone());
+            }
+            loaded
+        };
+        entries.insert(
+            1,
+            DockEntry {
+                id: 2,
+                label: "File Explorer".to_string(),
+                action: EntryAction::Shortcut { path: explorer_exe },
+                icon,
+                is_running: false,
+                is_active: false,
+                hit_rect: (0.0, 0.0, 0.0, 0.0),
+            },
+        );
+    }
+
+    // Ensure Microsoft Store is always pinned if not already in User Pinned\TaskBar.
+    if !seen_keys.iter().any(|k| k.contains("store")) {
+        let insert_at = entries.len().min(2);
+        let cache_key = "uri:ms-windows-store:".to_string();
+        let icon = state.icon_cache.get(&cache_key).cloned().or_else(|| {
+            let loaded = extract_icon_for_path("C:\\Windows\\System32\\WinStore.App.exe");
+            if let Some(ref bmp) = loaded {
+                state.icon_cache.insert(cache_key.clone(), bmp.clone());
+            }
+            loaded
+        });
+        entries.insert(
+            insert_at,
+            DockEntry {
+                id: 3,
+                label: "Microsoft Store".to_string(),
+                action: EntryAction::Shortcut {
+                    path: "ms-windows-store:".to_string(),
+                },
+                icon,
+                is_running: false,
+                is_active: false,
+                hit_rect: (0.0, 0.0, 0.0, 0.0),
+            },
+        );
     }
 
     // Add all running apps (with their exact live HWND icon).

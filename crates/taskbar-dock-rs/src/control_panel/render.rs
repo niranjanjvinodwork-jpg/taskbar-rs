@@ -1326,12 +1326,16 @@ impl Renderer {
         self.draw_divider(pixmap, x0, y, inner_w, pal, scale, alpha);
         y += 14.0;
 
+        let is_connected = state.wifi_on
+            && state.wifi_name != "Not connected"
+            && state.wifi_name != "Checking..."
+            && state.wifi_name != "Off";
         let wifi_title = if state.wifi_on { state.wifi_name.as_str() } else { "Wi-Fi is Off" };
         let wifi_sub = if state.wifi_on {
-            if state.wifi_name == "Not connected" || state.wifi_name == "Checking..." {
-                "No network connected"
-            } else {
+            if is_connected {
                 "Connected, secured"
+            } else {
+                "No network connected"
             }
         } else {
             "Turn on to connect"
@@ -1342,11 +1346,32 @@ impl Renderer {
         self.draw_switch(pixmap, sw_x, y + 10.0, state.anim_wifi.current, state.hovered == HoverId::WifiSwitch, pal, scale, alpha);
         self.hits.push(HitTarget { rect: RectF { x: sw_x - 4.0, y: y + 4.0, w: SWITCH_W + 8.0, h: 30.0 }, id: HoverId::WifiSwitch });
 
+        if is_connected {
+            let btn_w = 88.0;
+            let btn_h = 26.0;
+            let btn_x = sw_x - btn_w - 10.0;
+            let btn_y = y + 8.0;
+            let btn_rect = RectF { x: btn_x, y: btn_y, w: btn_w, h: btn_h };
+            let bg = if state.hovered == HoverId::SubItem(98) {
+                pal.hover_bg
+            } else {
+                pal.card_bg
+            };
+            self.fill_round_rect(pixmap, btn_x, btn_y, btn_w, btn_h, 7.0, with_alpha(bg, alpha), scale);
+            self.draw_text_center(pixmap, "Disconnect", btn_x + btn_w * 0.5, btn_y + 7.0, 11.5, true, with_alpha(pal.ink, alpha), scale);
+            self.hits.push(HitTarget { rect: btn_rect, id: HoverId::SubItem(98) });
+        }
+
         y += 52.0;
         self.draw_divider(pixmap, x0, y, inner_w, pal, scale, alpha);
         y += 14.0;
-        self.draw_text(pixmap, "Other networks", x0, y, 12.0, true, with_alpha(pal.dim, alpha), scale);
-        draw_icon(pixmap, Icon::Refresh, (x0 + inner_w - 16.0) * scale, (y - 2.0) * scale, 16.0 * scale, with_alpha(pal.dim, alpha));
+        self.draw_text(pixmap, "Available networks", x0, y, 12.0, true, with_alpha(pal.dim, alpha), scale);
+        let ref_rect = RectF { x: x0 + inner_w - 22.0, y: y - 5.0, w: 24.0, h: 24.0 };
+        if state.hovered == HoverId::SubItem(97) {
+            self.fill_round_rect(pixmap, ref_rect.x, ref_rect.y, ref_rect.w, ref_rect.h, 6.0, with_alpha(pal.hover_bg, alpha), scale);
+        }
+        draw_icon(pixmap, Icon::Refresh, (x0 + inner_w - 18.0) * scale, (y - 2.0) * scale, 16.0 * scale, with_alpha(pal.dim, alpha));
+        self.hits.push(HitTarget { rect: ref_rect, id: HoverId::SubItem(97) });
         y += 28.0;
 
         if state.wifi_networks.is_empty() {
@@ -1357,7 +1382,7 @@ impl Renderer {
             };
             self.draw_text_center(pixmap, msg, ox + PANEL_W * 0.5, y + 40.0, 13.0, false, with_alpha(pal.dim, alpha), scale);
         } else {
-            for (i, name) in state.wifi_networks.iter().take(5).enumerate() {
+            for (i, name) in state.wifi_networks.iter().take(6).enumerate() {
                 let rect = RectF { x: x0 - 4.0, y, w: inner_w + 8.0, h: 48.0 };
                 if state.hovered == HoverId::SubItem(i) {
                     self.fill_round_rect(pixmap, rect.x, rect.y, rect.w, rect.h, 9.0, with_alpha(pal.hover_bg, alpha), scale);
