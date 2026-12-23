@@ -1,0 +1,27 @@
+[package]
+name = "taskbar-dock-rs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Rust rebuild of Windhawk Taskbar Dock Animation Plus with native icon preservation, apps dock pill, and bottom-right control/notification center pill"
+
+[lib]
+name = "taskbar_dock_rs"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "taskbar-dock"
+path = "src/main.rs"
+
+[dependencies]
+dock-anim-core = { path = "../dock-anim-core" }
+serde = { workspace = true }
+toml = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }

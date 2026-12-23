@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test-linux:
+    name: Test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests
+        run: cargo test --workspace
+      - name: Run simulation and config validation
+        run: |
+          cargo run -- simulate
+          cargo run -- validate config.default.toml
+          cargo run -- targets
+
+  build-windows:
+    name: Build Windows 11 DLL & CLI
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run unit tests on Windows
+        run: cargo test --workspace
+      - name: Build release cdylib & CLI
+        run: cargo build --release --workspace
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: taskbar-rs-windows-x64
+          path: |
+            target/release/taskbar_dock_rs.dll
+            target/release/taskbar-dock.exe
+            config.default.toml

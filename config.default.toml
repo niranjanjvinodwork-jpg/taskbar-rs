@@ -1,0 +1,59 @@
+# Taskbar Dock Animation Plus — Rust Configuration
+
+# Falloff curve: "Cosine" (smooth), "Linear", or "Exponential" (snappy)
+animation_type = "Cosine"
+# Max hover scale in percent (101..=220)
+max_scale_pct = 155
+# Hover influence radius in logical pixels
+effect_radius = 130.0
+# How far neighboring icons push apart (percent)
+spacing_factor_pct = 65.0
+# Delay before idle breathing bounce starts (ms)
+bounce_delay_ms = 500
+# Fade in/out duration (ms)
+focus_duration_ms = 140.0
+# Useful for vertical taskbars
+disable_vertical_bounce = false
+# Enable when taskbar displays rectangular window title labels
+taskbar_labels_mode = false
+# "AnimateAll" = every app + Start + Search + Task View + Widgets + tray
+exclude_system_buttons_mode = "AnimateAll"
+# Smoothing lerp speed (0 = direct, 60 = snappy)
+lerp_speed = 60.0
+disable_bounce = false
+# Always keep the exact native OS icons (transform only, never redraw/replace)
+preserve_native_icons = true
+
+[apps_pill]
+enabled = true
+corner_radius = 18.0
+padding_x = 10.0
+padding_y = 4.0
+margin_edge = 4.0
+background_argb = "#B218181C"
+border_argb = "#38FFFFFF"
+border_thickness = 1.0
+dynamic_expand = true
+shadow_enabled = true
+backdrop = "acrylic"
+
+[tray_pill]
+hover_effect_enabled = true
+tray_max_scale_pct = 120.0
+preserve_native_icons = true
+# true = one unified bottom-right pill for Control Center & Notification Center
+# false = two adjacent pills (Control Center | Notification Center)
+unified_pill = true
+
+[tray_pill.pill]
+enabled = true
+corner_radius = 16.0
+padding_x = 10.0
+padding_y = 4.0
+margin_edge = 4.0
+background_argb = "#B218181C"
+border_argb = "#38FFFFFF"
+border_thickness = 1.0
+dynamic_expand = true
+shadow_enabled = true
+backdrop = "acrylic"

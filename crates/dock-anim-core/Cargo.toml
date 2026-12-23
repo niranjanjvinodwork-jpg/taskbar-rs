@@ -1,0 +1,9 @@
+[package]
+name = "dock-anim-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust port of Windhawk Taskbar Dock Animation Plus math, bounce, multi-edge layout, and dock pill geometry"
+
+[dependencies]
+serde = { workspace = true }
