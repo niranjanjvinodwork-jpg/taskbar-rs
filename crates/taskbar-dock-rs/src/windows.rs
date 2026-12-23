@@ -107,6 +107,9 @@ struct AppState {
     nc_rect: (f32, f32, f32, f32),
     canvas: Canvas,
     hovered_tooltip: Option<(String, f32, f32)>,
+    last_cursor: (i32, i32),
+    last_minute: u16,
+    force_redraw: bool,
 }
 
 impl AppState {
@@ -629,17 +632,31 @@ fn draw_text_on_dib(
 fn render_and_present(state: &mut AppState) {
     let w = state.screen_w.max(1);
     let h = OVERLAY_HEIGHT;
+
+    let mut cursor = POINT::default();
+    let _ = unsafe { GetCursorPos(&mut cursor) };
+    let local_x = cursor.x as f32;
+    let local_y = (cursor.y - (state.screen_h - h)) as f32;
+
+    let st_now = unsafe { GetLocalTime() };
+    let cursor_moved = (cursor.x, cursor.y) != state.last_cursor;
+    let minute_changed = st_now.wMinute != state.last_minute;
+    let animating = !state.apps_anim.is_idle() || !state.tray_anim.is_idle();
+    let near_bottom = local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0);
+
+    if !state.force_redraw && !minute_changed && !animating && (!cursor_moved || !near_bottom) {
+        state.last_cursor = (cursor.x, cursor.y);
+        return;
+    }
+    state.last_cursor = (cursor.x, cursor.y);
+    state.last_minute = st_now.wMinute;
+    state.force_redraw = false;
+
     state.canvas.resize(w as u32, h as u32);
     state.canvas.clear();
 
     let pill_bottom = h as f32 - PILL_BOTTOM_MARGIN;
     let pill_top = pill_bottom - PILL_HEIGHT;
-
-    // 1. Update cursor & animation state (60 FPS).
-    let mut cursor = POINT::default();
-    let _ = unsafe { GetCursorPos(&mut cursor) };
-    let local_x = cursor.x as f32;
-    let local_y = (cursor.y - (state.screen_h - h)) as f32;
 
     let count = state.entries.len();
     let pad_x = 12.0f32;
@@ -1130,9 +1147,10 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
     match msg {
         WM_TIMER => {
             if let Some(m) = STATE.get() {
-                if let Ok(mut state) = m.lock() {
+                if let Ok(mut state) = m.try_lock() {
                     if wparam.0 == TIMER_REFRESH_APPS {
                         refresh_entries(&mut state);
+                        state.force_redraw = true;
                     } else if wparam.0 == TIMER_FRAME {
                         render_and_present(&mut state);
                     }
@@ -1143,10 +1161,25 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let middle = msg == WM_MBUTTONDOWN;
+            let mut panel_view: Option<crate::control_panel::state::View> = None;
             if let Some(m) = STATE.get() {
-                if let Ok(mut state) = m.lock() {
-                    handle_click(&mut state, x, y, msg == WM_MBUTTONDOWN);
+                if let Ok(mut state) = m.try_lock() {
+                    let (cx, cy, cw, ch) = state.cc_rect;
+                    let (nx, ny, nw, nh) = state.nc_rect;
+                    if !middle && x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                        panel_view = Some(crate::control_panel::state::View::Controls);
+                    } else if !middle && x >= nx && x <= nx + nw && y >= ny && y <= ny + nh {
+                        panel_view = Some(crate::control_panel::state::View::Notifications);
+                    } else {
+                        handle_click(&mut state, x, y, middle);
+                        state.force_redraw = true;
+                    }
                 }
+            }
+            // Open/close Control Panel RS strictly outside the STATE mutex lock!
+            if let Some(view) = panel_view {
+                crate::windows_panel::toggle_panel(view);
             }
             LRESULT(0)
         }
@@ -1237,6 +1270,9 @@ pub fn run_windows_dock() -> Result<(), String> {
         nc_rect: (0.0, 0.0, 0.0, 0.0),
         canvas: Canvas::new(screen_w as u32, OVERLAY_HEIGHT as u32),
         hovered_tooltip: None,
+        last_cursor: (-1, -1),
+        last_minute: 99,
+        force_redraw: true,
     };
 
     refresh_entries(&mut initial_state);
