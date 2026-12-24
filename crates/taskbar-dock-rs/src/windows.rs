@@ -342,6 +342,7 @@ fn send_win_key_combo(key: Option<VIRTUAL_KEY>) {
 }
 
 static ORIGINAL_TASKBAR_STATE: OnceLock<usize> = OnceLock::new();
+static ORIGINAL_WORK_AREA: OnceLock<(i32, i32, i32, i32)> = OnceLock::new();
 
 fn set_taskbar_autohide_state(state: usize) {
     use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_SETSTATE, APPBARDATA};
@@ -374,8 +375,60 @@ fn save_original_taskbar_state() {
     });
 }
 
+fn save_original_work_area() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let _ = ORIGINAL_WORK_AREA.get_or_init(|| unsafe {
+        let mut rect = RECT::default();
+        let ok = SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut rect as *mut _ as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok();
+        if ok && rect.right > rect.left && rect.bottom > rect.top {
+            (rect.left, rect.top, rect.right, rect.bottom)
+        } else {
+            let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+            let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+            (0, 0, sw, sh)
+        }
+    });
+}
+
+fn set_work_area(left: i32, top: i32, right: i32, bottom: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPIF_SENDCHANGE, SPI_SETWORKAREA,
+    };
+    unsafe {
+        let mut rect = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let _ = SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            Some(&mut rect as *mut _ as *mut c_void),
+            SPIF_SENDCHANGE,
+        );
+    }
+}
+
+fn expand_work_area_to_full_screen() {
+    unsafe {
+        let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+        let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+        set_work_area(0, 0, sw, sh);
+    }
+}
+
 fn set_native_taskbar_visible(visible: bool) {
     save_original_taskbar_state();
+    save_original_work_area();
     if !visible {
         // Turn off Windows' own bottom-edge auto-hide trigger so hovering at the bottom
         // ONLY activates Taskbar RS (never both taskbars at once!).
@@ -394,6 +447,13 @@ fn set_native_taskbar_visible(visible: bool) {
         if let Some(&orig) = ORIGINAL_TASKBAR_STATE.get() {
             set_taskbar_autohide_state(orig);
         }
+        if let Some(&(l, t, r, b)) = ORIGINAL_WORK_AREA.get() {
+            set_work_area(l, t, r, b);
+        }
+    } else {
+        // Reclaim the hidden taskbar's reserved bottom strip so maximized Chrome & apps
+        // expand edge-to-edge with zero wallpaper gap.
+        expand_work_area_to_full_screen();
     }
 }
 
@@ -405,6 +465,7 @@ fn ensure_native_taskbar_hidden() {
             if IsWindowVisible(hwnd).as_bool() {
                 set_taskbar_autohide_state(0);
                 let _ = ShowWindow(hwnd, SW_HIDE);
+                expand_work_area_to_full_screen();
             }
         }
         if let Ok(hwnd) = FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
