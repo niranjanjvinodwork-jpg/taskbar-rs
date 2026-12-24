@@ -426,21 +426,42 @@ fn expand_work_area_to_full_screen() {
     }
 }
 
+fn move_native_taskbar_offscreen(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_BOTTOM, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOSIZE,
+    };
+    unsafe {
+        let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_BOTTOM,
+            0,
+            sh + 240,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+        );
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
 fn set_native_taskbar_visible(visible: bool) {
     save_original_taskbar_state();
     save_original_work_area();
     if !visible {
-        // Turn off Windows' own bottom-edge auto-hide trigger so hovering at the bottom
-        // ONLY activates Taskbar RS (never both taskbars at once!).
-        set_taskbar_autohide_state(0);
+        // ABS_AUTOHIDE (1) tells Windows NOT to reserve the bottom 48px AppBar strip,
+        // so maximized Chrome and all apps expand 100% full-screen edge-to-edge.
+        set_taskbar_autohide_state(1);
     }
-    let cmd = if visible { SW_SHOW } else { SW_HIDE };
     unsafe {
-        if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
-            let _ = ShowWindow(hwnd, cmd);
-        }
-        if let Ok(hwnd) = FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
-            let _ = ShowWindow(hwnd, cmd);
+        for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+            if let Ok(hwnd) = FindWindowW(class, PCWSTR::null()) {
+                if visible {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                } else {
+                    move_native_taskbar_offscreen(hwnd);
+                }
+            }
         }
     }
     if visible {
@@ -451,26 +472,24 @@ fn set_native_taskbar_visible(visible: bool) {
             set_work_area(l, t, r, b);
         }
     } else {
-        // Reclaim the hidden taskbar's reserved bottom strip so maximized Chrome & apps
-        // expand edge-to-edge with zero wallpaper gap.
         expand_work_area_to_full_screen();
     }
 }
 
 /// Fast guard: if Explorer ever tries to re-show the Windows 11 taskbar while Taskbar RS
-/// owns the screen, hide it immediately before it can pop up.
+/// owns the screen, hide and push it off-screen immediately before it can pop up.
 fn ensure_native_taskbar_hidden() {
     unsafe {
         if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
             if IsWindowVisible(hwnd).as_bool() {
-                set_taskbar_autohide_state(0);
-                let _ = ShowWindow(hwnd, SW_HIDE);
+                set_taskbar_autohide_state(1);
+                move_native_taskbar_offscreen(hwnd);
                 expand_work_area_to_full_screen();
             }
         }
         if let Ok(hwnd) = FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
             if IsWindowVisible(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_HIDE);
+                move_native_taskbar_offscreen(hwnd);
             }
         }
     }
