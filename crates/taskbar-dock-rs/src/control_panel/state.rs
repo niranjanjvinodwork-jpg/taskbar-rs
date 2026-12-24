@@ -152,6 +152,8 @@ pub struct AppState {
     pub anim_meter_v_hover: AnimVal,
     pub anim_quick: [AnimVal; 8],
     pub anim_mute: AnimVal,
+    pub anim_brightness: AnimVal,
+    pub anim_volume: AnimVal,
 
     // Sub-view state
     pub power_mode: PowerMode,
@@ -264,6 +266,8 @@ impl AppState {
                 AnimVal::new(0.0, 0.22),
             ],
             anim_mute: AnimVal::new(0.0, 0.18),
+            anim_brightness: AnimVal::new(75.0, 0.14),
+            anim_volume: AnimVal::new(50.0, 0.14),
             power_mode: PowerMode::Balanced,
             notifications: Vec::new(),
             dragging_brightness: false,
@@ -316,6 +320,7 @@ impl AppState {
                 if !self.dragging_volume {
                     if let Some((v, m)) = snap.audio {
                         self.volume = v as f32;
+                        self.anim_volume.set_target(v as f32);
                         self.muted = m;
                         self.anim_mute.set_target(if m { 1.0 } else { 0.0 });
                     }
@@ -323,6 +328,7 @@ impl AppState {
                 if !self.dragging_brightness && !self.dragging_dial {
                     if let Some(b) = snap.brightness {
                         self.brightness = b as f32;
+                        self.anim_brightness.set_target(b as f32);
                     }
                 }
                 if let Some(won) = snap.wifi_on {
@@ -347,7 +353,7 @@ impl AppState {
                 self.bt_devices = snap.bt_devices;
                 self.drives = snap.drives;
             }
-        } else if now.duration_since(self.last_full_sync) >= Duration::from_secs(2) {
+        } else if now.duration_since(self.last_full_sync) >= Duration::from_secs(4) {
             self.trigger_background_sync();
         }
         changed
@@ -380,6 +386,8 @@ impl AppState {
             a.current = a.target;
         }
         self.anim_mute.current = self.anim_mute.target;
+        self.anim_brightness.current = self.anim_brightness.target;
+        self.anim_volume.current = self.anim_volume.target;
     }
 
     pub fn set_view(&mut self, next: View) {
@@ -512,6 +520,12 @@ impl AppState {
         let clamped = val.clamp(5.0, 100.0).round();
         let changed = (self.brightness - clamped).abs() >= 1.0;
         self.brightness = clamped;
+        if self.dragging_brightness || self.dragging_dial {
+            self.anim_brightness.current = clamped;
+            self.anim_brightness.target = clamped;
+        } else {
+            self.anim_brightness.set_target(clamped);
+        }
         if changed && self.last_brightness_write.elapsed() >= Duration::from_millis(10) {
             self.last_brightness_write = Instant::now();
             SystemBackend::set_brightness(clamped as u8);
@@ -526,6 +540,12 @@ impl AppState {
     pub fn set_volume(&mut self, val: f32) {
         let clamped = val.clamp(0.0, 100.0).round();
         self.volume = clamped;
+        if self.dragging_volume {
+            self.anim_volume.current = clamped;
+            self.anim_volume.target = clamped;
+        } else {
+            self.anim_volume.set_target(clamped);
+        }
         if clamped > 0.0 && self.muted {
             self.muted = false;
             self.anim_mute.set_target(0.0);
@@ -549,6 +569,7 @@ impl AppState {
             let changed = (self.volume.round() as u8 != vol) || (self.muted != muted);
             if changed {
                 self.volume = vol as f32;
+                self.anim_volume.set_target(vol as f32);
                 self.muted = muted;
                 self.anim_mute.set_target(if muted { 1.0 } else { 0.0 });
                 return true;
@@ -568,6 +589,7 @@ impl AppState {
         if let Some(b) = SystemBackend::read_brightness_cached() {
             if self.brightness.round() as u8 != b {
                 self.brightness = b as f32;
+                self.anim_brightness.set_target(b as f32);
                 return true;
             }
         }
@@ -615,6 +637,8 @@ impl AppState {
         active |= self.anim_meter_b_hover.tick(now);
         active |= self.anim_meter_v_hover.tick(now);
         active |= self.anim_mute.tick(now);
+        active |= self.anim_brightness.tick(now);
+        active |= self.anim_volume.tick(now);
         for a in &mut self.anim_quick {
             active |= a.tick(now);
         }

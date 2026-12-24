@@ -64,8 +64,8 @@ const TIMER_REFRESH_APPS: usize = 2;
 const HOTKEY_QUIT: i32 = 1001;
 
 const TIMER_FAST_MS: u32 = 16; // 60 FPS while hovering/animating
-const TIMER_IDLE_MS: u32 = 120; // ~8 Hz low-power polling when hidden/idle
-const TIMER_REFRESH_MS: u32 = 2500; // Refresh window list every 2.5s instead of 1s
+const TIMER_IDLE_MS: u32 = 200; // 5 Hz ultra-low-power polling when hidden/idle
+const TIMER_REFRESH_MS: u32 = 3000; // Refresh window list every 3s (only when visible)
 
 const MENU_TOGGLE_TASKBAR: usize = 101;
 const MENU_TOGGLE_UNIFIED: usize = 102;
@@ -1986,8 +1986,10 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             if let Some(m) = STATE.get() {
                 if let Ok(mut state) = m.try_lock() {
                     if wparam.0 == TIMER_REFRESH_APPS {
-                        refresh_entries(&mut state);
-                        state.force_redraw = true;
+                        if !state.auto_hide || state.dock_revealed {
+                            refresh_entries(&mut state);
+                            state.force_redraw = true;
+                        }
                     } else if wparam.0 == TIMER_FRAME {
                         render_and_present(&mut state);
                     }

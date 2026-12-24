@@ -43,7 +43,7 @@ const CLOSE_ANIM_MS: f32 = 150.0;
 const SLIDE_OPEN_PX: f32 = 22.0;
 const SLIDE_CLOSE_PX: f32 = 14.0;
 const PANEL_TIMER_FAST_MS: u32 = 16; // 60 FPS during transitions & hover glides
-const PANEL_TIMER_IDLE_MS: u32 = 160; // ~6 Hz low-power sync while open & idle
+const PANEL_TIMER_IDLE_MS: u32 = 250; // 4 Hz ultra-low-power sync while open & idle
 
 #[inline]
 fn ease_out_quint(t: f32) -> f32 {

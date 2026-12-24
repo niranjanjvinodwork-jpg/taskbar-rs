@@ -1173,16 +1173,19 @@ impl Renderer {
         let half = (inner_w - 14.0) * 0.5;
         let mut y = body_y + 14.0;
 
-        // Pill cards for Wi-Fi & Bluetooth
-        for (i, (icon, title, sub, on, sw_id, row_id)) in [
-            (Icon::Wifi, "Wi-Fi", if state.wifi_on { state.wifi_name.as_str() } else { "Off" }, state.wifi_on, HoverId::WifiSwitch, HoverId::WifiRow),
-            (Icon::Bluetooth, "Bluetooth", if state.bt_on { if state.bt_devices.is_empty() { "Not connected" } else { "Connected" } } else { "Off" }, state.bt_on, HoverId::BtSwitch, HoverId::BtRow),
+        // Pill cards for Wi-Fi & Bluetooth (smoothly animated ON/OFF!)
+        for (i, (icon, title, sub, anim, sw_id, row_id)) in [
+            (Icon::Wifi, "Wi-Fi", if state.wifi_on { state.wifi_name.as_str() } else { "Off" }, state.anim_wifi.current, HoverId::WifiSwitch, HoverId::WifiRow),
+            (Icon::Bluetooth, "Bluetooth", if state.bt_on { if state.bt_devices.is_empty() { "Not connected" } else { "Connected" } } else { "Off" }, state.anim_bt.current, HoverId::BtSwitch, HoverId::BtRow),
         ].iter().enumerate() {
             let cx = x0 + i as f32 * (half + 14.0);
-            let bg = if *on { pal.card_active_bg } else { pal.card_bg };
+            let bg = lerp_color(pal.card_bg, pal.card_active_bg, *anim);
+            let border = lerp_color(pal.glass_inner_border, pal.active, *anim);
+            let ic = lerp_color(pal.ink, pal.active, *anim);
+            let border_w = 1.2 + 0.6 * *anim;
             self.fill_round_rect(pixmap, cx, y, half, 60.0, 30.0, with_alpha(bg, alpha), scale);
-            self.stroke_round_rect(pixmap, cx, y, half, 60.0, 30.0, 1.2, with_alpha(if *on { pal.active } else { pal.glass_inner_border }, alpha * 0.65), scale);
-            draw_icon(pixmap, *icon, (cx + 18.0) * scale, (y + 19.0) * scale, 22.0 * scale, with_alpha(if *on { pal.active } else { pal.ink }, alpha));
+            self.stroke_round_rect(pixmap, cx, y, half, 60.0, 30.0, border_w, with_alpha(border, alpha * (0.45 + 0.40 * *anim)), scale);
+            draw_icon(pixmap, *icon, (cx + 18.0) * scale, (y + 19.0) * scale, 22.0 * scale, with_alpha(ic, alpha));
             self.draw_text(pixmap, title, cx + 48.0, y + 14.0, 13.5, true, with_alpha(pal.ink, alpha), scale);
             self.draw_text(pixmap, sub, cx + 48.0, y + 32.0, 11.5, false, with_alpha(pal.dim, alpha), scale);
             self.hits.push(HitTarget { rect: RectF { x: cx, y, w: 46.0, h: 60.0 }, id: *sw_id });
@@ -1190,20 +1193,21 @@ impl Renderer {
         }
         y += 76.0;
 
-        // Pill sliders
+        // Smooth animated pill sliders
         self.fill_round_rect(pixmap, x0, y, inner_w, 56.0, 28.0, with_alpha(pal.card_bg, alpha), scale);
         draw_icon(pixmap, Icon::Brightness, (x0 + 18.0) * scale, (y + 18.0) * scale, 20.0 * scale, with_alpha(pal.ink, alpha));
         self.brightness_slider_rect = RectF { x: x0 + 48.0, y: y + 19.0, w: inner_w - 108.0, h: 18.0 };
-        self.draw_pill_slider(pixmap, x0 + 48.0, y + 19.0, inner_w - 108.0, 18.0, state.brightness / 100.0, false, pal, scale, alpha);
+        self.draw_pill_slider(pixmap, x0 + 48.0, y + 19.0, inner_w - 108.0, 18.0, state.anim_brightness.current / 100.0, false, pal, scale, alpha);
         self.draw_text_right(pixmap, &format!("{}%", state.brightness.round() as u32), x0 + inner_w - 18.0, y + 21.0, 12.0, true, with_alpha(pal.ink, alpha), scale);
         self.hits.push(HitTarget { rect: self.brightness_slider_rect, id: HoverId::BrightnessSlider });
         y += 66.0;
 
         self.fill_round_rect(pixmap, x0, y, inner_w, 56.0, 28.0, with_alpha(pal.card_bg, alpha), scale);
-        draw_icon(pixmap, if state.muted { Icon::VolumeMuted } else { Icon::Volume }, (x0 + 18.0) * scale, (y + 18.0) * scale, 20.0 * scale, with_alpha(pal.ink, alpha));
+        let mute_col = lerp_color(pal.ink, rgba(248, 113, 113, 1.0), state.anim_mute.current);
+        draw_icon(pixmap, if state.muted { Icon::VolumeMuted } else { Icon::Volume }, (x0 + 18.0) * scale, (y + 18.0) * scale, 20.0 * scale, with_alpha(mute_col, alpha));
         self.hits.push(HitTarget { rect: RectF { x: x0 + 8.0, y: y + 8.0, w: 36.0, h: 40.0 }, id: HoverId::VolumeMute });
         self.volume_slider_rect = RectF { x: x0 + 48.0, y: y + 19.0, w: inner_w - 108.0, h: 18.0 };
-        self.draw_pill_slider(pixmap, x0 + 48.0, y + 19.0, inner_w - 108.0, 18.0, state.volume / 100.0, state.muted, pal, scale, alpha);
+        self.draw_pill_slider(pixmap, x0 + 48.0, y + 19.0, inner_w - 108.0, 18.0, state.anim_volume.current / 100.0, state.muted, pal, scale, alpha);
         let v_lbl = if state.muted { "Mute".to_string() } else { format!("{}%", state.volume.round() as u32) };
         self.draw_text_right(pixmap, &v_lbl, x0 + inner_w - 18.0, y + 21.0, 12.0, true, with_alpha(pal.ink, alpha), scale);
         self.hits.push(HitTarget { rect: self.volume_slider_rect, id: HoverId::VolumeSlider });
@@ -1238,6 +1242,11 @@ impl Renderer {
             let off_bg = if hovered { pal.hover_bg } else { pal.card_bg };
             let bg = lerp_color(off_bg, pal.active, anim);
             let ic = lerp_color(pal.ink, pal.switch_knob, anim);
+            // Smooth expanding luminous ring while turning ON/OFF.
+            if anim > 0.02 {
+                let ring_r = btn_r + 2.5 * anim;
+                self.stroke_round_rect(pixmap, cx - ring_r, y - (ring_r - btn_r), ring_r * 2.0, ring_r * 2.0, ring_r, 1.4, with_alpha(pal.active, 0.38 * anim * alpha), scale);
+            }
             self.fill_round_rect(pixmap, cx - btn_r, y, btn_d, btn_d, btn_r, with_alpha(bg, alpha), scale);
             draw_icon(pixmap, *icon, (cx - 10.0) * scale, (y + btn_r - 10.0) * scale, 20.0 * scale, with_alpha(ic, alpha));
             let label_col = if hovered {
