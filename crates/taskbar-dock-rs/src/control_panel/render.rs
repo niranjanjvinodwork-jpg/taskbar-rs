@@ -109,16 +109,27 @@ impl Renderer {
         self.panel_rect = RectF { x: px, y: py, w: panel_w, h: panel_h };
 
         pixmap.fill(Color::TRANSPARENT);
-        self.draw_desktop_backdrop(pixmap, w, h, state, scale);
 
         // Panel unfold animation (`0.26s`, cubic-bezier(0.2, 0.78, 0.22, 1))
         let open_elapsed = now.duration_since(state.open_at).as_secs_f32();
         let open_t = ease_horizon((open_elapsed / 0.26).clamp(0.0, 1.0));
         let alpha_mult = open_t;
-        let panel_dy = (1.0 - open_t) * -6.0;
+        let panel_dy = (1.0 - open_t) * -8.0;
 
-        // Draw frosted glass panel surface flush to window bounds
-        self.draw_glass_panel(pixmap, px, py + panel_dy, panel_w, panel_h, PANEL_RADIUS, &pal, state, scale, alpha_mult);
+        // Draw frosted glass panel surface matching the dock's dark glass & cyan rim.
+        self.draw_glass_panel(
+            pixmap,
+            px,
+            py + panel_dy,
+            panel_w,
+            panel_h,
+            PANEL_RADIUS,
+            &pal,
+            state,
+            scale,
+            alpha_mult,
+            open_elapsed,
+        );
 
         let ox = px;
         let oy = py + panel_dy;
@@ -164,6 +175,7 @@ impl Renderer {
         }
     }
 
+    #[allow(dead_code)]
     fn draw_desktop_backdrop(
         &self,
         pixmap: &mut Pixmap,
@@ -260,27 +272,32 @@ impl Renderer {
         state: &AppState,
         scale: f32,
         alpha_mult: f32,
+        open_elapsed: f32,
     ) {
         let tf = Transform::from_scale(scale, scale);
 
         let mut pb = PathBuilder::new();
         rounded_rect_path(&mut pb, x, y, w, h, r);
         if let Some(path) = pb.finish() {
-            let top_tint = with_alpha(pal.glass_tint, alpha_mult * 1.10);
-            let bot_tint = with_alpha(
-                if state.theme.is_dark() {
-                    rgba(12, 20, 34, 0.80)
-                } else {
-                    rgba(218, 232, 238, 0.62)
-                },
-                alpha_mult,
-            );
+            let (top_tint, mid_tint, bot_tint) = if state.theme.is_dark() {
+                (
+                    rgba(32, 40, 56, 0.90 * alpha_mult),
+                    rgba(22, 26, 36, 0.88 * alpha_mult),
+                    rgba(14, 18, 28, 0.93 * alpha_mult),
+                )
+            } else {
+                (
+                    with_alpha(pal.glass_tint, alpha_mult * 1.08),
+                    with_alpha(pal.glass_tint, alpha_mult),
+                    with_alpha(rgba(218, 232, 238, 0.72), alpha_mult),
+                )
+            };
             if let Some(shader) = LinearGradient::new(
                 Point::from_xy(x, y),
                 Point::from_xy(x + w * 0.4, y + h),
                 vec![
                     GradientStop::new(0.0, top_tint),
-                    GradientStop::new(0.6, with_alpha(pal.glass_tint, alpha_mult)),
+                    GradientStop::new(0.55, mid_tint),
                     GradientStop::new(1.0, bot_tint),
                 ],
                 SpreadMode::Pad,
@@ -292,10 +309,43 @@ impl Renderer {
                 pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
             }
 
+            // Smooth specular glass light sweep gliding across the panel on open (zero idle cost).
+            if open_elapsed < 0.72 {
+                let s = (open_elapsed / 0.72).clamp(0.0, 1.0);
+                let ease = ease_horizon(s);
+                let sheen_x = lerp(-w * 0.55, w * 1.15, ease);
+                let fade = (1.0 - s).powf(1.2) * 0.16 * alpha_mult;
+                if fade > 0.002 {
+                    if let Some(sheen) = LinearGradient::new(
+                        Point::from_xy(x + sheen_x - 90.0, y),
+                        Point::from_xy(x + sheen_x + 90.0, y + 120.0),
+                        vec![
+                            GradientStop::new(0.0, rgba(255, 255, 255, 0.0)),
+                            GradientStop::new(0.5, rgba(165, 224, 255, fade)),
+                            GradientStop::new(1.0, rgba(255, 255, 255, 0.0)),
+                        ],
+                        SpreadMode::Pad,
+                        Transform::identity(),
+                    ) {
+                        let mut p = Paint::default();
+                        p.shader = sheen;
+                        p.anti_alias = true;
+                        pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
+                    }
+                }
+            }
+
+            // Luminous cyan glass rim matching the taskbar dock (brighter pulse during entrance).
+            let rim_boost = (1.0 - (open_elapsed / 0.65).clamp(0.0, 1.0)) * 0.30;
+            let border_col = if state.theme.is_dark() {
+                rgba(115, 208, 255, (0.48 + rim_boost) * alpha_mult)
+            } else {
+                with_alpha(pal.glass_inner_border, alpha_mult)
+            };
             let mut stroke_paint = Paint::default();
-            stroke_paint.set_color(with_alpha(pal.glass_inner_border, alpha_mult));
+            stroke_paint.set_color(border_col);
             stroke_paint.anti_alias = true;
-            let st = Stroke { width: 1.5, ..Stroke::default() };
+            let st = Stroke { width: 1.6, ..Stroke::default() };
             pixmap.stroke_path(&path, &stroke_paint, &st, tf, None);
         }
     }

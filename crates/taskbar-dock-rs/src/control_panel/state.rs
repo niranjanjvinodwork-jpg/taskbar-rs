@@ -601,7 +601,7 @@ fn config_path() -> Option<PathBuf> {
 
 fn load_config() -> (Skin, GlassTheme, Vec<usize>) {
     let mut skin = Skin::Horizon;
-    let mut theme = GlassTheme::Daylight;
+    let mut theme = GlassTheme::RainPane;
     let mut slots: Vec<usize> = vec![0, 1, 2, 3, 4, 5];
     if let Some(path) = config_path() {
         if let Ok(content) = std::fs::read_to_string(path) {

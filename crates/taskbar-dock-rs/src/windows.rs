@@ -73,8 +73,8 @@ const MENU_TOGGLE_AUTOHIDE: usize = 106;
 const MENU_REFRESH: usize = 103;
 const MENU_EXIT: usize = 104;
 
-const OVERLAY_HEIGHT: i32 = 214;
-const PILL_HEIGHT: f32 = 60.0;
+const OVERLAY_HEIGHT: i32 = 224;
+const PILL_HEIGHT: f32 = 66.0;
 const PILL_BOTTOM_MARGIN: f32 = 8.0;
 const BASE_ICON_SIZE: f32 = 38.0;
 const BASE_ITEM_SLOT: f32 = 48.0;
@@ -207,10 +207,10 @@ impl DockDib {
             self.width = w;
             self.height = h;
             if self.font_time == 0 {
-                self.font_time = Self::make_font(24, true);
+                self.font_time = Self::make_font(28, true);
             }
             if self.font_date == 0 {
-                self.font_date = Self::make_font(19, false);
+                self.font_date = Self::make_font(22, false);
             }
             if self.font_tooltip == 0 {
                 self.font_tooltip = Self::make_font(20, true);
@@ -282,6 +282,8 @@ struct AppState {
     dib: DockDib,
     hovered_tooltip: Option<(String, f32, f32)>,
     hovered_preview: Option<PreviewCard>,
+    hover_app_id: Option<u64>,
+    hover_started_at: Option<std::time::Instant>,
     last_cursor: (i32, i32),
     last_minute: u16,
     force_redraw: bool,
@@ -1104,13 +1106,35 @@ fn render_and_present(state: &mut AppState) {
     }
     let reveal_animating = (state.dock_reveal - prev_reveal).abs() > 0.0005;
 
+    let preview_waiting = state
+        .hover_app_id
+        .is_some()
+        && state
+            .hover_started_at
+            .map(|t| t.elapsed() < std::time::Duration::from_secs(2))
+            .unwrap_or(false);
+    let preview_just_ready = state.hover_app_id.is_some()
+        && state.hovered_preview.is_none()
+        && state
+            .hover_started_at
+            .map(|t| t.elapsed() >= std::time::Duration::from_secs(2))
+            .unwrap_or(false);
+
     let animating = !state.apps_anim.is_idle() || !state.tray_anim.is_idle() || reveal_animating;
     let near_bottom = local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0);
 
     // Adaptive timer: 60 FPS while hovering/animating, ~8 Hz low-power mode when idle/hidden.
-    update_frame_timer(state, animating || (near_bottom && state.dock_revealed));
+    update_frame_timer(
+        state,
+        animating || preview_waiting || (near_bottom && state.dock_revealed),
+    );
 
-    if !state.force_redraw && !minute_changed && !animating && (!cursor_moved || !near_bottom) {
+    if !state.force_redraw
+        && !minute_changed
+        && !animating
+        && !preview_just_ready
+        && (!cursor_moved || !near_bottom)
+    {
         state.last_cursor = (cursor.x, cursor.y);
         return;
     }
@@ -1267,27 +1291,45 @@ fn render_and_present(state: &mut AppState) {
                 entry.label.clone()
             };
             if matches!(entry.action, EntryAction::Window { .. }) {
-                state.hovered_preview = Some(PreviewCard {
-                    title: label,
-                    subtitle: if entry.is_active {
-                        "Active • Click to minimize"
-                    } else {
-                        "Running • Click to focus"
-                    },
-                    is_active: entry.is_active,
-                    cx,
-                    bottom_y: pill_top - 14.0,
-                    icon: entry.icon.clone(),
-                });
+                if state.hover_app_id != Some(entry.id) {
+                    state.hover_app_id = Some(entry.id);
+                    state.hover_started_at = Some(std::time::Instant::now());
+                }
+                let paused_2s = state
+                    .hover_started_at
+                    .map(|t| t.elapsed() >= std::time::Duration::from_secs(2))
+                    .unwrap_or(false);
+                if paused_2s {
+                    state.hovered_preview = Some(PreviewCard {
+                        title: label,
+                        subtitle: if entry.is_active {
+                            "Active • Click to minimize"
+                        } else {
+                            "Running • Click to focus"
+                        },
+                        is_active: entry.is_active,
+                        cx,
+                        bottom_y: pill_top - 14.0,
+                        icon: entry.icon.clone(),
+                    });
+                } else {
+                    state.hovered_tooltip = Some((label, cx, draw_y - 12.0));
+                }
             } else {
+                state.hover_app_id = None;
+                state.hover_started_at = None;
                 state.hovered_tooltip = Some((label, cx, draw_y - 12.0));
             }
         }
     }
+    if !over_apps || state.apps_anim.closest_index.is_none() {
+        state.hover_app_id = None;
+        state.hover_started_at = None;
+    }
 
     // 4. Bottom-right Control Center & Notification Center Pill.
-    let cc_w = 112.0f32;
-    let nc_w = 156.0f32;
+    let cc_w = 116.0f32;
+    let nc_w = 180.0f32;
     let tray_gap = if state.settings.tray_pill.unified_pill {
         1.0
     } else {
@@ -1526,8 +1568,8 @@ fn render_and_present(state: &mut AppState) {
         let time_str = format!("{:02}:{:02}", st.wHour, st.wMinute);
         let date_str = format!("{:02}-{:02}-{:04}", st.wDay, st.wMonth, st.wYear);
         let text_x = nc_base_x as i32 + 4;
-        let text_w = nc_w as i32 - 42;
-        let text_y = (nc_cy - 24.0) as i32;
+        let text_w = nc_w as i32 - 44;
+        let text_y = (nc_cy - 27.0) as i32;
         draw_text_cached(
             hdc_mem,
             state.dib.font_time,
@@ -1535,7 +1577,7 @@ fn render_and_present(state: &mut AppState) {
             text_x,
             text_y,
             text_w,
-            25,
+            29,
             0x00F8FAFC,
             (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
         );
@@ -1544,9 +1586,9 @@ fn render_and_present(state: &mut AppState) {
             state.dib.font_date,
             &date_str,
             text_x,
-            text_y + 24,
+            text_y + 28,
             text_w,
-            21,
+            24,
             0x00CBD5E1,
             (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
         );
@@ -1557,10 +1599,10 @@ fn render_and_present(state: &mut AppState) {
             &state.canvas.pixels,
             w,
             h,
-            text_x - 2,
+            text_x - 4,
             text_y - 2,
-            text_w + 8,
-            52,
+            text_w + 10,
+            58,
         );
 
         // Draw tab preview card title + subtitle.
@@ -1839,6 +1881,17 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             }
             LRESULT(0)
         }
+        WM_CLOSE => {
+            set_native_taskbar_visible(true);
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        0x0016 /* WM_ENDSESSION */ => {
+            set_native_taskbar_visible(true);
+            LRESULT(0)
+        }
         WM_DESTROY => {
             unsafe {
                 let _ = UnregisterHotKey(hwnd, HOTKEY_QUIT);
@@ -1917,6 +1970,8 @@ pub fn run_windows_dock() -> Result<(), String> {
         dib: DockDib::new(),
         hovered_tooltip: None,
         hovered_preview: None,
+        hover_app_id: None,
+        hover_started_at: None,
         last_cursor: (-1, -1),
         last_minute: 99,
         force_redraw: true,
