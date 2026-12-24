@@ -1173,21 +1173,30 @@ impl Renderer {
         let half = (inner_w - 14.0) * 0.5;
         let mut y = body_y + 14.0;
 
-        // Pill cards for Wi-Fi & Bluetooth (smoothly animated ON/OFF!)
+        // Pill cards for Wi-Fi & Bluetooth (physical lift + sliding toggle dot + glow!)
         for (i, (icon, title, sub, anim, sw_id, row_id)) in [
             (Icon::Wifi, "Wi-Fi", if state.wifi_on { state.wifi_name.as_str() } else { "Off" }, state.anim_wifi.current, HoverId::WifiSwitch, HoverId::WifiRow),
             (Icon::Bluetooth, "Bluetooth", if state.bt_on { if state.bt_devices.is_empty() { "Not connected" } else { "Connected" } } else { "Off" }, state.anim_bt.current, HoverId::BtSwitch, HoverId::BtRow),
         ].iter().enumerate() {
             let cx = x0 + i as f32 * (half + 14.0);
+            let lift = -3.0 * *anim;
+            let cy = y + lift;
             let bg = lerp_color(pal.card_bg, pal.card_active_bg, *anim);
             let border = lerp_color(pal.glass_inner_border, pal.active, *anim);
             let ic = lerp_color(pal.ink, pal.active, *anim);
-            let border_w = 1.2 + 0.6 * *anim;
-            self.fill_round_rect(pixmap, cx, y, half, 60.0, 30.0, with_alpha(bg, alpha), scale);
-            self.stroke_round_rect(pixmap, cx, y, half, 60.0, 30.0, border_w, with_alpha(border, alpha * (0.45 + 0.40 * *anim)), scale);
-            draw_icon(pixmap, *icon, (cx + 18.0) * scale, (y + 19.0) * scale, 22.0 * scale, with_alpha(ic, alpha));
-            self.draw_text(pixmap, title, cx + 48.0, y + 14.0, 13.5, true, with_alpha(pal.ink, alpha), scale);
-            self.draw_text(pixmap, sub, cx + 48.0, y + 32.0, 11.5, false, with_alpha(pal.dim, alpha), scale);
+            let border_w = 1.2 + 0.7 * *anim;
+            self.fill_round_rect(pixmap, cx, cy, half, 60.0, 30.0, with_alpha(bg, alpha), scale);
+            self.stroke_round_rect(pixmap, cx, cy, half, 60.0, 30.0, border_w, with_alpha(border, alpha * (0.45 + 0.45 * *anim)), scale);
+            draw_icon(pixmap, *icon, (cx + 18.0) * scale, (cy + 19.0) * scale, 22.0 * scale, with_alpha(ic, alpha));
+            self.draw_text(pixmap, title, cx + 48.0, cy + 14.0, 13.5, true, with_alpha(pal.ink, alpha), scale);
+            self.draw_text(pixmap, sub, cx + 48.0, cy + 32.0, 11.5, false, with_alpha(pal.dim, alpha), scale);
+            // Smooth sliding mini toggle pill on the right side of the card
+            let sw_x = cx + half - 36.0;
+            let sw_y = cy + 14.0;
+            let track_col = lerp_color(pal.track, pal.active, *anim);
+            self.fill_round_rect(pixmap, sw_x, sw_y, 24.0, 12.0, 6.0, with_alpha(track_col, alpha * 0.85), scale);
+            let knob_x = sw_x + 2.0 + 12.0 * *anim;
+            self.fill_round_rect(pixmap, knob_x, sw_y + 2.0, 8.0, 8.0, 4.0, with_alpha(rgba(255, 255, 255, 1.0), alpha), scale);
             self.hits.push(HitTarget { rect: RectF { x: cx, y, w: 46.0, h: 60.0 }, id: *sw_id });
             self.hits.push(HitTarget { rect: RectF { x: cx + 46.0, y, w: half - 46.0, h: 60.0 }, id: *row_id });
         }
@@ -1203,8 +1212,17 @@ impl Renderer {
         y += 66.0;
 
         self.fill_round_rect(pixmap, x0, y, inner_w, 56.0, 28.0, with_alpha(pal.card_bg, alpha), scale);
+        let mute_pop = 1.0 + 0.18 * (state.anim_mute.current * std::f32::consts::PI).sin();
+        let mute_sz = 20.0 * mute_pop;
         let mute_col = lerp_color(pal.ink, rgba(248, 113, 113, 1.0), state.anim_mute.current);
-        draw_icon(pixmap, if state.muted { Icon::VolumeMuted } else { Icon::Volume }, (x0 + 18.0) * scale, (y + 18.0) * scale, 20.0 * scale, with_alpha(mute_col, alpha));
+        draw_icon(
+            pixmap,
+            if state.muted { Icon::VolumeMuted } else { Icon::Volume },
+            (x0 + 28.0 - mute_sz * 0.5) * scale,
+            (y + 28.0 - mute_sz * 0.5) * scale,
+            mute_sz * scale,
+            with_alpha(mute_col, alpha),
+        );
         self.hits.push(HitTarget { rect: RectF { x: x0 + 8.0, y: y + 8.0, w: 36.0, h: 40.0 }, id: HoverId::VolumeMute });
         self.volume_slider_rect = RectF { x: x0 + 48.0, y: y + 19.0, w: inner_w - 108.0, h: 18.0 };
         self.draw_pill_slider(pixmap, x0 + 48.0, y + 19.0, inner_w - 108.0, 18.0, state.anim_volume.current / 100.0, state.muted, pal, scale, alpha);
@@ -1242,19 +1260,24 @@ impl Renderer {
             let off_bg = if hovered { pal.hover_bg } else { pal.card_bg };
             let bg = lerp_color(off_bg, pal.active, anim);
             let ic = lerp_color(pal.ink, pal.switch_knob, anim);
-            // Smooth expanding luminous ring while turning ON/OFF.
+            // Physical spring-pop bounce + upward lift when toggled ON/OFF.
+            let pop = 1.0 + 0.14 * (anim * std::f32::consts::PI).sin();
+            let cur_r = btn_r * pop;
+            let lift = -3.0 * anim;
+            let cy_center = y + btn_r + lift;
             if anim > 0.02 {
-                let ring_r = btn_r + 2.5 * anim;
-                self.stroke_round_rect(pixmap, cx - ring_r, y - (ring_r - btn_r), ring_r * 2.0, ring_r * 2.0, ring_r, 1.4, with_alpha(pal.active, 0.38 * anim * alpha), scale);
+                let ring_r = cur_r + 2.8 * anim;
+                self.stroke_round_rect(pixmap, cx - ring_r, cy_center - ring_r, ring_r * 2.0, ring_r * 2.0, ring_r, 1.5, with_alpha(pal.active, 0.42 * anim * alpha), scale);
             }
-            self.fill_round_rect(pixmap, cx - btn_r, y, btn_d, btn_d, btn_r, with_alpha(bg, alpha), scale);
-            draw_icon(pixmap, *icon, (cx - 10.0) * scale, (y + btn_r - 10.0) * scale, 20.0 * scale, with_alpha(ic, alpha));
+            self.fill_round_rect(pixmap, cx - cur_r, cy_center - cur_r, cur_r * 2.0, cur_r * 2.0, cur_r, with_alpha(bg, alpha), scale);
+            let ic_sz = 20.0 * pop;
+            draw_icon(pixmap, *icon, (cx - ic_sz * 0.5) * scale, (cy_center - ic_sz * 0.5) * scale, ic_sz * scale, with_alpha(ic, alpha));
             let label_col = if hovered {
                 pal.ink
             } else {
                 lerp_color(pal.dim, pal.ink, anim)
             };
-            self.draw_text_center(pixmap, label, cx, y + btn_d + 4.0, 10.0, on || hovered, with_alpha(label_col, alpha), scale);
+            self.draw_text_center(pixmap, label, cx, y + btn_d + 4.0 + lift * 0.35, 10.0, on || hovered, with_alpha(label_col, alpha), scale);
             self.hits.push(HitTarget { rect: RectF { x: cx - step * 0.48, y: y - 2.0, w: step * 0.96, h: btn_d + 20.0 }, id: HoverId::Quick(*idx) });
         }
         y += 72.0;

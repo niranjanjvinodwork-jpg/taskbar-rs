@@ -341,7 +341,46 @@ fn send_win_key_combo(key: Option<VIRTUAL_KEY>) {
     }
 }
 
+static ORIGINAL_TASKBAR_STATE: OnceLock<usize> = OnceLock::new();
+
+fn set_taskbar_autohide_state(state: usize) {
+    use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_SETSTATE, APPBARDATA};
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
+            let mut abd = APPBARDATA {
+                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                hWnd: hwnd,
+                lParam: LPARAM(state as isize),
+                ..Default::default()
+            };
+            let _ = SHAppBarMessage(ABM_SETSTATE, &mut abd);
+        }
+    }
+}
+
+fn save_original_taskbar_state() {
+    use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, APPBARDATA};
+    let _ = ORIGINAL_TASKBAR_STATE.get_or_init(|| unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
+            let mut abd = APPBARDATA {
+                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                hWnd: hwnd,
+                ..Default::default()
+            };
+            SHAppBarMessage(ABM_GETSTATE, &mut abd)
+        } else {
+            0
+        }
+    });
+}
+
 fn set_native_taskbar_visible(visible: bool) {
+    save_original_taskbar_state();
+    if !visible {
+        // Turn off Windows' own bottom-edge auto-hide trigger so hovering at the bottom
+        // ONLY activates Taskbar RS (never both taskbars at once!).
+        set_taskbar_autohide_state(0);
+    }
     let cmd = if visible { SW_SHOW } else { SW_HIDE };
     unsafe {
         if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
@@ -349,6 +388,29 @@ fn set_native_taskbar_visible(visible: bool) {
         }
         if let Ok(hwnd) = FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
             let _ = ShowWindow(hwnd, cmd);
+        }
+    }
+    if visible {
+        if let Some(&orig) = ORIGINAL_TASKBAR_STATE.get() {
+            set_taskbar_autohide_state(orig);
+        }
+    }
+}
+
+/// Fast guard: if Explorer ever tries to re-show the Windows 11 taskbar while Taskbar RS
+/// owns the screen, hide it immediately before it can pop up.
+fn ensure_native_taskbar_hidden() {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
+            if IsWindowVisible(hwnd).as_bool() {
+                set_taskbar_autohide_state(0);
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        if let Ok(hwnd) = FindWindowW(w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
         }
     }
 }
@@ -1189,6 +1251,9 @@ fn render_and_present(state: &mut AppState) {
 
     let mut cursor = POINT::default();
     let _ = unsafe { GetCursorPos(&mut cursor) };
+    if state.native_taskbar_hidden && cursor.y >= state.screen_h - 40 {
+        ensure_native_taskbar_hidden();
+    }
     let local_x = cursor.x as f32;
     let local_y = (cursor.y - (state.screen_h - h)) as f32;
 
