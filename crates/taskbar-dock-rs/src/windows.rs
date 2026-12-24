@@ -24,11 +24,12 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject, DrawTextW,
-    GetDIBits, GetObjectW, SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER,
-    BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY,
-    DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_MEDIUM,
-    FW_NORMAL, HBITMAP, HDC, HFONT, HGDIOBJ, TRANSPARENT,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC,
+    DeleteObject, DrawTextW, GetDC, GetDIBits, GetObjectW, ReleaseDC, SelectObject, SetBkMode,
+    SetStretchBltMode, SetTextColor, StretchBlt, AC_SRC_ALPHA, AC_SRC_OVER, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, DIB_RGB_COLORS, DT_CENTER,
+    DT_NOCLIP, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_MEDIUM, FW_NORMAL, HALFTONE, HBITMAP, HDC,
+    HFONT, HGDIOBJ, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -73,7 +74,7 @@ const MENU_TOGGLE_AUTOHIDE: usize = 106;
 const MENU_REFRESH: usize = 103;
 const MENU_EXIT: usize = 104;
 
-const OVERLAY_HEIGHT: i32 = 224;
+const OVERLAY_HEIGHT: i32 = 254;
 const PILL_HEIGHT: f32 = 66.0;
 const PILL_BOTTOM_MARGIN: f32 = 8.0;
 const BASE_ICON_SIZE: f32 = 38.0;
@@ -87,6 +88,7 @@ struct PreviewCard {
     cx: f32,
     bottom_y: f32,
     icon: Option<IconBitmap>,
+    snapshot: Option<IconBitmap>,
 }
 
 #[derive(Clone)]
@@ -284,6 +286,7 @@ struct AppState {
     hovered_preview: Option<PreviewCard>,
     hover_app_id: Option<u64>,
     hover_started_at: Option<std::time::Instant>,
+    preview_cache: Option<(isize, std::time::Instant, IconBitmap)>,
     last_cursor: (i32, i32),
     last_minute: u16,
     force_redraw: bool,
@@ -542,6 +545,119 @@ fn hbitmap_to_bitmap(hbm: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<Icon
             height: h as u32,
             pixels,
         })
+    }
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn PrintWindow(hwnd: HWND, hdc_blt: HDC, n_flags: u32) -> i32;
+}
+
+/// Capture a live snapshot of an open window's active page content using `PrintWindow`
+/// (`PW_RENDERFULLCONTENT = 2`) and downscale cleanly via `HALFTONE` `StretchBlt`.
+fn capture_window_preview(hwnd: HWND, max_w: i32, max_h: i32) -> Option<IconBitmap> {
+    unsafe {
+        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return None;
+        }
+        let src_w = rect.right - rect.left;
+        let src_h = rect.bottom - rect.top;
+        if src_w < 60 || src_h < 60 {
+            return None;
+        }
+
+        // Preserve window aspect ratio inside (max_w x max_h).
+        let scale = (max_w as f32 / src_w as f32).min(max_h as f32 / src_h as f32);
+        let dst_w = (src_w as f32 * scale).round().clamp(32.0, max_w as f32) as i32;
+        let dst_h = (src_h as f32 * scale).round().clamp(24.0, max_h as f32) as i32;
+
+        let hdc_screen = GetDC(None);
+        if hdc_screen.0.is_null() {
+            return None;
+        }
+        let hdc_src = CreateCompatibleDC(hdc_screen);
+        let bmp_src = CreateCompatibleBitmap(hdc_screen, src_w, src_h);
+        if hdc_src.0.is_null() || bmp_src.0.is_null() {
+            if !bmp_src.0.is_null() {
+                let _ = DeleteObject(bmp_src);
+            }
+            if !hdc_src.0.is_null() {
+                let _ = DeleteDC(hdc_src);
+            }
+            let _ = ReleaseDC(None, hdc_screen);
+            return None;
+        }
+        let old_src = SelectObject(hdc_src, bmp_src);
+        let mut ok = PrintWindow(hwnd, hdc_src, 2 /* PW_RENDERFULLCONTENT */) != 0;
+        if !ok {
+            ok = PrintWindow(hwnd, hdc_src, 0) != 0;
+        }
+
+        let result = if ok {
+            let hdc_dst = CreateCompatibleDC(hdc_screen);
+            let bi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: dst_w,
+                    biHeight: -dst_h, // top-down
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let dib = CreateDIBSection(hdc_dst, &bi, DIB_RGB_COLORS, &mut bits, None, 0).ok();
+            let bmp = if let Some(dib_hbm) = dib {
+                if !bits.is_null() {
+                    let old_dst = SelectObject(hdc_dst, dib_hbm);
+                    let _ = SetStretchBltMode(hdc_dst, HALFTONE);
+                    let _ = StretchBlt(
+                        hdc_dst, 0, 0, dst_w, dst_h, hdc_src, 0, 0, src_w, src_h, SRCCOPY,
+                    );
+                    let raw = std::slice::from_raw_parts(
+                        bits as *const u32,
+                        (dst_w as usize) * (dst_h as usize),
+                    );
+                    let mut pixels = raw.to_vec();
+                    let _ = SelectObject(hdc_dst, old_dst);
+                    let _ = DeleteObject(dib_hbm);
+                    let non_black = pixels.iter().any(|&p| (p & 0x00FF_FFFF) != 0);
+                    if non_black {
+                        for p in &mut pixels {
+                            *p |= 0xFF00_0000;
+                        }
+                        Some(IconBitmap {
+                            width: dst_w as u32,
+                            height: dst_h as u32,
+                            pixels,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    let _ = DeleteObject(dib_hbm);
+                    None
+                }
+            } else {
+                None
+            };
+            let _ = DeleteDC(hdc_dst);
+            bmp
+        } else {
+            None
+        };
+
+        let _ = SelectObject(hdc_src, old_src);
+        let _ = DeleteObject(bmp_src);
+        let _ = DeleteDC(hdc_src);
+        let _ = ReleaseDC(None, hdc_screen);
+        result
     }
 }
 
@@ -1290,7 +1406,7 @@ fn render_and_present(state: &mut AppState) {
             } else {
                 entry.label.clone()
             };
-            if matches!(entry.action, EntryAction::Window { .. }) {
+            if let EntryAction::Window { hwnd } = entry.action {
                 if state.hover_app_id != Some(entry.id) {
                     state.hover_app_id = Some(entry.id);
                     state.hover_started_at = Some(std::time::Instant::now());
@@ -1300,6 +1416,28 @@ fn render_and_present(state: &mut AppState) {
                     .map(|t| t.elapsed() >= std::time::Duration::from_secs(2))
                     .unwrap_or(false);
                 if paused_2s {
+                    let need_capture = match state.preview_cache {
+                        Some((cached_hwnd, at, _)) => {
+                            cached_hwnd != hwnd || at.elapsed() >= std::time::Duration::from_secs(2)
+                        }
+                        None => true,
+                    };
+                    if need_capture {
+                        if let Some(bmp) = capture_window_preview(
+                            HWND(hwnd as *mut c_void),
+                            248,
+                            110,
+                        ) {
+                            state.preview_cache = Some((hwnd, std::time::Instant::now(), bmp));
+                        } else {
+                            state.preview_cache = None;
+                        }
+                    }
+                    let snapshot = state
+                        .preview_cache
+                        .as_ref()
+                        .filter(|(h, _, _)| *h == hwnd)
+                        .map(|(_, _, b)| b.clone());
                     state.hovered_preview = Some(PreviewCard {
                         title: label,
                         subtitle: if entry.is_active {
@@ -1311,6 +1449,7 @@ fn render_and_present(state: &mut AppState) {
                         cx,
                         bottom_y: pill_top - 14.0,
                         icon: entry.icon.clone(),
+                        snapshot,
                     });
                 } else {
                     state.hovered_tooltip = Some((label, cx, draw_y - 12.0));
@@ -1318,6 +1457,7 @@ fn render_and_present(state: &mut AppState) {
             } else {
                 state.hover_app_id = None;
                 state.hover_started_at = None;
+                state.preview_cache = None;
                 state.hovered_tooltip = Some((label, cx, draw_y - 12.0));
             }
         }
@@ -1325,6 +1465,7 @@ fn render_and_present(state: &mut AppState) {
     if !over_apps || state.apps_anim.closest_index.is_none() {
         state.hover_app_id = None;
         state.hover_started_at = None;
+        state.preview_cache = None;
     }
 
     // 4. Bottom-right Control Center & Notification Center Pill.
@@ -1470,10 +1611,10 @@ fn render_and_present(state: &mut AppState) {
     let nc_cy = pill_top + PILL_HEIGHT * 0.5 - nc_lift;
     state.canvas.draw_bell_icon(nc_base_x + nc_w - 20.0, nc_cy, 18.0, white);
 
-    // Draw frosted-glass tab preview card for hovered running app windows.
+    // Draw frosted-glass tab preview card with live active page snapshot for hovered running apps.
     let preview_box = state.hovered_preview.as_ref().map(|card| {
-        let pw = 256.0f32;
-        let ph = 118.0f32;
+        let pw = 272.0f32;
+        let ph = 162.0f32;
         let px = (card.cx - pw * 0.5).clamp(8.0, w as f32 - pw - 8.0);
         let py = (card.bottom_y - ph).max(6.0);
         // Outer glass card matching the dock's frosted theme.
@@ -1484,8 +1625,8 @@ fn render_and_present(state: &mut AppState) {
             pw,
             ph,
             14.0,
-            (22, 26, 36, 238),
-            (115, 208, 255, 118),
+            (22, 26, 36, 240),
+            (115, 208, 255, 128),
         );
         // Header mini icon & active status dot.
         if let Some(ref bmp) = card.icon {
@@ -1497,29 +1638,39 @@ fn render_and_present(state: &mut AppState) {
             (148, 163, 184, 190)
         };
         state.canvas.draw_rounded_rect(px + pw - 18.0, py + 14.0, 7.0, 7.0, 3.5, dot_col);
-        // Inner miniature window surface.
+        // Inner live preview frame.
         let ix = px + 10.0;
         let iy = py + 34.0;
         let iw = pw - 20.0;
-        let ih = ph - 44.0;
+        let ih = ph - 66.0;
         state.canvas.draw_glass_pill(
             ix,
             iy,
             iw,
             ih,
             10.0,
-            (14, 18, 28, 224),
-            (255, 255, 255, 38),
+            (14, 18, 28, 232),
+            (255, 255, 255, 44),
         );
-        // Mock subtle window controls (top-right dots inside miniature preview).
-        state.canvas.draw_rounded_rect(ix + iw - 42.0, iy + 8.0, 6.0, 6.0, 3.0, (255, 255, 255, 55));
-        state.canvas.draw_rounded_rect(ix + iw - 30.0, iy + 8.0, 6.0, 6.0, 3.0, (255, 255, 255, 55));
-        state.canvas.draw_rounded_rect(ix + iw - 18.0, iy + 8.0, 6.0, 6.0, 3.0, (248, 113, 113, 145));
-        // Centered large native app icon inside preview body.
-        if let Some(ref bmp) = card.icon {
-            state
-                .canvas
-                .blit_icon_bilinear(bmp, ix + iw * 0.5 - 20.0, iy + 8.0, 40.0, 40.0);
+        if let Some(ref snap) = card.snapshot {
+            let max_sw = iw - 6.0;
+            let max_sh = ih - 6.0;
+            let sc = (max_sw / snap.width.max(1) as f32).min(max_sh / snap.height.max(1) as f32);
+            let dw = snap.width as f32 * sc;
+            let dh = snap.height as f32 * sc;
+            let dx = ix + (iw - dw) * 0.5;
+            let dy = iy + (ih - dh) * 0.5;
+            state.canvas.blit_icon_bilinear(snap, dx, dy, dw, dh);
+        } else {
+            // Fallback for minimized / protected windows: clean icon preview.
+            state.canvas.draw_rounded_rect(ix + iw - 42.0, iy + 8.0, 6.0, 6.0, 3.0, (255, 255, 255, 55));
+            state.canvas.draw_rounded_rect(ix + iw - 30.0, iy + 8.0, 6.0, 6.0, 3.0, (255, 255, 255, 55));
+            state.canvas.draw_rounded_rect(ix + iw - 18.0, iy + 8.0, 6.0, 6.0, 3.0, (248, 113, 113, 145));
+            if let Some(ref bmp) = card.icon {
+                state
+                    .canvas
+                    .blit_icon_bilinear(bmp, ix + iw * 0.5 - 24.0, iy + (ih - 48.0) * 0.5, 48.0, 48.0);
+            }
         }
         (
             card.title.clone(),
@@ -1972,6 +2123,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         hovered_preview: None,
         hover_app_id: None,
         hover_started_at: None,
+        preview_cache: None,
         last_cursor: (-1, -1),
         last_minute: 99,
         force_redraw: true,

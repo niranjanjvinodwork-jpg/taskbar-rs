@@ -608,16 +608,15 @@ impl Renderer {
             let rx = if col == 0 { x0 } else { x1 };
             let ry = y + (row as f32) * 39.0;
             let on = state.quick_state(*idx);
+            let anim = state.anim_quick.get(*idx).map(|a| a.current).unwrap_or(if on { 1.0 } else { 0.0 });
             let hovered = state.hovered == HoverId::Quick(*idx);
             let rect = RectF { x: rx - 4.0, y: ry, w: col_w + 8.0, h: 35.0 };
-            if hovered {
-                self.fill_round_rect(pixmap, rect.x, rect.y, rect.w, rect.h, 7.0, with_alpha(pal.hover_bg, alpha), scale);
+            if anim > 0.01 || hovered {
+                let base_bg = if hovered { pal.hover_bg } else { rgba(0, 0, 0, 0.0) };
+                let bg = lerp_color(base_bg, pal.card_active_bg, anim);
+                self.fill_round_rect(pixmap, rect.x, rect.y, rect.w, rect.h, 8.0, with_alpha(bg, alpha), scale);
             }
-            let ic_color = if on {
-                with_alpha(pal.active, alpha)
-            } else {
-                with_alpha(pal.ink, 0.90 * alpha)
-            };
+            let ic_color = with_alpha(lerp_color(with_alpha(pal.ink, 0.90), pal.active, anim), alpha);
             draw_icon(pixmap, *icon, rx * scale, (ry + 7.5) * scale, 20.0 * scale, ic_color);
             self.draw_text(
                 pixmap,
@@ -630,11 +629,7 @@ impl Renderer {
                 scale,
             );
             let state_text = if on { "On" } else { "Off" };
-            let state_color = if on {
-                with_alpha(pal.active, alpha)
-            } else {
-                with_alpha(pal.dim, alpha)
-            };
+            let state_color = with_alpha(lerp_color(pal.dim, pal.active, anim), alpha);
             self.draw_text_right(pixmap, state_text, rx + col_w, ry + 11.0, 12.0, on, state_color, scale);
             self.hits.push(HitTarget { rect, id: HoverId::Quick(*idx) });
         }
@@ -1131,11 +1126,13 @@ impl Renderer {
             let cx = x0 + col as f32 * cw + cw * 0.5;
             let cy = y + row as f32 * 70.0;
             let on = state.quick_state(*idx);
-            let bg = if on { pal.classic_blue } else { pal.card_bg };
-            let ic = if on { rgba(255, 255, 255, 1.0) } else { pal.ink };
+            let anim = state.anim_quick.get(*idx).map(|a| a.current).unwrap_or(if on { 1.0 } else { 0.0 });
+            let bg = lerp_color(pal.card_bg, pal.classic_blue, anim);
+            let ic = lerp_color(pal.ink, rgba(255, 255, 255, 1.0), anim);
             self.fill_round_rect(pixmap, cx - 22.0, cy, 44.0, 44.0, 22.0, with_alpha(bg, alpha), scale);
             draw_icon(pixmap, *icon, (cx - 10.0) * scale, (cy + 12.0) * scale, 20.0 * scale, with_alpha(ic, alpha));
-            self.draw_text_center(pixmap, label, cx, cy + 48.0, 11.0, on, with_alpha(pal.dim, alpha), scale);
+            let label_col = lerp_color(pal.dim, pal.ink, anim);
+            self.draw_text_center(pixmap, label, cx, cy + 48.0, 11.0, on, with_alpha(label_col, alpha), scale);
             self.hits.push(HitTarget { rect: RectF { x: cx - 26.0, y: cy - 2.0, w: 52.0, h: 64.0 }, id: HoverId::Quick(*idx) });
         }
         y += 146.0;
@@ -1236,18 +1233,18 @@ impl Renderer {
         for (i, (icon, label, idx)) in active_slots.iter().enumerate() {
             let cx = x0 + i as f32 * step + step * 0.5;
             let on = state.quick_state(*idx);
+            let anim = state.anim_quick.get(*idx).map(|a| a.current).unwrap_or(if on { 1.0 } else { 0.0 });
             let hovered = state.hovered == HoverId::Quick(*idx);
-            let bg = if on {
-                pal.active
-            } else if hovered {
-                pal.hover_bg
-            } else {
-                pal.card_bg
-            };
-            let ic = if on { pal.switch_knob } else { pal.ink };
+            let off_bg = if hovered { pal.hover_bg } else { pal.card_bg };
+            let bg = lerp_color(off_bg, pal.active, anim);
+            let ic = lerp_color(pal.ink, pal.switch_knob, anim);
             self.fill_round_rect(pixmap, cx - btn_r, y, btn_d, btn_d, btn_r, with_alpha(bg, alpha), scale);
             draw_icon(pixmap, *icon, (cx - 10.0) * scale, (y + btn_r - 10.0) * scale, 20.0 * scale, with_alpha(ic, alpha));
-            let label_col = if on || hovered { pal.ink } else { pal.dim };
+            let label_col = if hovered {
+                pal.ink
+            } else {
+                lerp_color(pal.dim, pal.ink, anim)
+            };
             self.draw_text_center(pixmap, label, cx, y + btn_d + 4.0, 10.0, on || hovered, with_alpha(label_col, alpha), scale);
             self.hits.push(HitTarget { rect: RectF { x: cx - step * 0.48, y: y - 2.0, w: step * 0.96, h: btn_d + 20.0 }, id: HoverId::Quick(*idx) });
         }
@@ -1356,11 +1353,13 @@ impl Renderer {
         for (i, (icon, label, idx)) in q_items.iter().enumerate() {
             let cx = x0 + i as f32 * step + step * 0.5;
             let on = state.quick_state(*idx);
-            let bg = if on { pal.active } else { pal.card_bg };
-            let ic = if on { pal.switch_knob } else { pal.ink };
+            let anim = state.anim_quick.get(*idx).map(|a| a.current).unwrap_or(if on { 1.0 } else { 0.0 });
+            let bg = lerp_color(pal.card_bg, pal.active, anim);
+            let ic = lerp_color(pal.ink, pal.switch_knob, anim);
             self.fill_round_rect(pixmap, cx - 22.0, y, 44.0, 44.0, 22.0, with_alpha(bg, alpha), scale);
             draw_icon(pixmap, *icon, (cx - 10.0) * scale, (y + 12.0) * scale, 20.0 * scale, with_alpha(ic, alpha));
-            self.draw_text_center(pixmap, label, cx, y + 48.0, 10.5, on, with_alpha(pal.dim, alpha), scale);
+            let label_col = lerp_color(pal.dim, pal.ink, anim);
+            self.draw_text_center(pixmap, label, cx, y + 48.0, 10.5, on, with_alpha(label_col, alpha), scale);
             self.hits.push(HitTarget { rect: RectF { x: cx - 24.0, y: y - 2.0, w: 48.0, h: 64.0 }, id: HoverId::Quick(*idx) });
         }
         y += 78.0;

@@ -150,6 +150,8 @@ pub struct AppState {
     pub anim_dark: AnimVal,
     pub anim_meter_b_hover: AnimVal,
     pub anim_meter_v_hover: AnimVal,
+    pub anim_quick: [AnimVal; 8],
+    pub anim_mute: AnimVal,
 
     // Sub-view state
     pub power_mode: PowerMode,
@@ -251,6 +253,17 @@ impl AppState {
             anim_dark: AnimVal::new(if dark_mode { 1.0 } else { 0.0 }, 0.22),
             anim_meter_b_hover: AnimVal::new(0.0, 0.18),
             anim_meter_v_hover: AnimVal::new(0.0, 0.18),
+            anim_quick: [
+                AnimVal::new(0.0, 0.22),
+                AnimVal::new(if dark_mode { 1.0 } else { 0.0 }, 0.22),
+                AnimVal::new(0.0, 0.22),
+                AnimVal::new(0.0, 0.22),
+                AnimVal::new(0.0, 0.22),
+                AnimVal::new(0.0, 0.22),
+                AnimVal::new(0.0, 0.22),
+                AnimVal::new(0.0, 0.22),
+            ],
+            anim_mute: AnimVal::new(0.0, 0.18),
             power_mode: PowerMode::Balanced,
             notifications: Vec::new(),
             dragging_brightness: false,
@@ -304,6 +317,7 @@ impl AppState {
                     if let Some((v, m)) = snap.audio {
                         self.volume = v as f32;
                         self.muted = m;
+                        self.anim_mute.set_target(if m { 1.0 } else { 0.0 });
                     }
                 }
                 if !self.dragging_brightness && !self.dragging_dial {
@@ -333,7 +347,7 @@ impl AppState {
                 self.bt_devices = snap.bt_devices;
                 self.drives = snap.drives;
             }
-        } else if now.duration_since(self.last_full_sync) >= Duration::from_secs(6) {
+        } else if now.duration_since(self.last_full_sync) >= Duration::from_secs(2) {
             self.trigger_background_sync();
         }
         changed
@@ -362,6 +376,10 @@ impl AppState {
         self.anim_dark.current = self.anim_dark.target;
         self.anim_meter_b_hover.current = self.anim_meter_b_hover.target;
         self.anim_meter_v_hover.current = self.anim_meter_v_hover.target;
+        for a in &mut self.anim_quick {
+            a.current = a.target;
+        }
+        self.anim_mute.current = self.anim_mute.target;
     }
 
     pub fn set_view(&mut self, next: View) {
@@ -387,7 +405,9 @@ impl AppState {
     pub fn set_theme(&mut self, theme: GlassTheme) {
         self.theme = theme;
         self.dark_mode = theme.is_dark();
-        self.anim_dark.set_target(if self.dark_mode { 1.0 } else { 0.0 });
+        let t = if self.dark_mode { 1.0 } else { 0.0 };
+        self.anim_dark.set_target(t);
+        self.anim_quick[1].set_target(t);
         save_config(self.skin, self.theme, &self.quick_slots);
     }
 
@@ -410,8 +430,15 @@ impl AppState {
         self.anim_wifi.set_target(if self.wifi_on { 1.0 } else { 0.0 });
         if self.wifi_on && self.airplane {
             self.airplane = false;
+            self.anim_quick[3].set_target(0.0);
         }
+        self.wifi_name = if self.wifi_on {
+            "Connecting...".into()
+        } else {
+            "Off".into()
+        };
         SystemBackend::set_wifi(self.wifi_on);
+        self.trigger_background_sync();
     }
 
     pub fn toggle_bt(&mut self) {
@@ -419,6 +446,7 @@ impl AppState {
         self.anim_bt.set_target(if self.bt_on { 1.0 } else { 0.0 });
         if self.bt_on && self.airplane {
             self.airplane = false;
+            self.anim_quick[3].set_target(0.0);
         }
         SystemBackend::set_bluetooth(self.bt_on);
     }
@@ -430,7 +458,7 @@ impl AppState {
                 if self.dark_mode {
                     self.set_theme(GlassTheme::Daylight);
                 } else {
-                    self.set_theme(GlassTheme::AlaskanAurora);
+                    self.set_theme(GlassTheme::RainPane);
                 }
             }
             2 => {
@@ -442,10 +470,12 @@ impl AppState {
                 if self.airplane {
                     self.wifi_on = false;
                     self.bt_on = false;
+                    self.wifi_name = "Off".into();
                     self.anim_wifi.set_target(0.0);
                     self.anim_bt.set_target(0.0);
                     SystemBackend::set_wifi(false);
                     SystemBackend::set_bluetooth(false);
+                    self.trigger_background_sync();
                 }
             }
             4 => self.hotspot = !self.hotspot,
@@ -458,6 +488,10 @@ impl AppState {
             }
             7 => SystemBackend::open_accessibility(),
             _ => {}
+        }
+        if idx < 8 {
+            let on = self.quick_state(idx);
+            self.anim_quick[idx].set_target(if on { 1.0 } else { 0.0 });
         }
     }
 
@@ -494,6 +528,7 @@ impl AppState {
         self.volume = clamped;
         if clamped > 0.0 && self.muted {
             self.muted = false;
+            self.anim_mute.set_target(0.0);
             SystemBackend::set_muted(false);
         }
         SystemBackend::set_volume(clamped as u8);
@@ -501,6 +536,7 @@ impl AppState {
 
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
+        self.anim_mute.set_target(if self.muted { 1.0 } else { 0.0 });
         SystemBackend::set_muted(self.muted);
     }
 
@@ -514,6 +550,7 @@ impl AppState {
             if changed {
                 self.volume = vol as f32;
                 self.muted = muted;
+                self.anim_mute.set_target(if muted { 1.0 } else { 0.0 });
                 return true;
             }
         }
@@ -577,6 +614,10 @@ impl AppState {
         active |= self.anim_dark.tick(now);
         active |= self.anim_meter_b_hover.tick(now);
         active |= self.anim_meter_v_hover.tick(now);
+        active |= self.anim_mute.tick(now);
+        for a in &mut self.anim_quick {
+            active |= a.tick(now);
+        }
 
         if now.duration_since(self.open_at).as_secs_f32() < 0.80 {
             active = true;
