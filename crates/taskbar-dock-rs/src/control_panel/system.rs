@@ -46,6 +46,7 @@ pub struct LiveSnapshot {
     pub brightness: Option<u8>,
     pub audio: Option<(u8, bool)>,
     pub local_time: Option<LocalDateTime>,
+    pub dark_mode: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -386,6 +387,7 @@ impl SystemBackend {
             snap.bt_devices = bt_devs;
 
             snap.drives = win_queries::read_drives();
+            snap.dark_mode = win_queries::read_dark_mode();
         }
 
         snap
@@ -590,6 +592,41 @@ impl SystemBackend {
                 use std::os::windows::process::CommandExt;
                 let _ = std::process::Command::new("LiveCaptions.exe")
                     .creation_flags(0x0800_0000)
+                    .spawn();
+            });
+        }
+    }
+
+    pub fn set_dark_mode(dark: bool) {
+        #[cfg(target_os = "windows")]
+        {
+            std::thread::spawn(move || win_queries::set_dark_mode(dark));
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = dark;
+    }
+
+    pub fn open_hotspot() {
+        #[cfg(target_os = "windows")]
+        {
+            std::thread::spawn(|| {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("cmd")
+                    .creation_flags(0x0800_0000)
+                    .args(["/C", "start", "", "ms-settings:network-mobilehotspot"])
+                    .spawn();
+            });
+        }
+    }
+
+    pub fn open_night_light() {
+        #[cfg(target_os = "windows")]
+        {
+            std::thread::spawn(|| {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("cmd")
+                    .creation_flags(0x0800_0000)
+                    .args(["/C", "start", "", "ms-settings:nightlight"])
                     .spawn();
             });
         }
@@ -915,6 +952,11 @@ if ($active -and $null -ne $active.CurrentBrightness) {
             .output()
         {
             let text = String::from_utf8_lossy(&out.stdout);
+            let text_lower = text.to_ascii_lowercase();
+            let radio_off = text_lower.contains("software off") || text_lower.contains("hardware off");
+            if radio_off {
+                wifi_on = Some(false);
+            }
             for line in text.lines() {
                 let Some((raw_key, raw_val)) = line.split_once(':') else {
                     continue;
@@ -925,8 +967,6 @@ if ($active -and $null -ne $active.CurrentBrightness) {
                 match key.as_str() {
                     "state" => {
                         if val_l.contains("connected") && !val_l.contains("disconnected") {
-                            wifi_on = Some(true);
-                        } else if val_l.contains("disconnected") && wifi_on.is_none() {
                             wifi_on = Some(true);
                         }
                     }
@@ -944,7 +984,7 @@ if ($active -and $null -ne $active.CurrentBrightness) {
                     "radio status" => {
                         if val_l.contains("off") {
                             wifi_on = Some(false);
-                        } else if val_l.contains("on") && wifi_on.is_none() {
+                        } else if val_l.contains("on") && !radio_off && wifi_on.is_none() {
                             wifi_on = Some(true);
                         }
                     }
@@ -1115,6 +1155,71 @@ Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object 
 
     pub fn set_bluetooth(enabled: bool) {
         set_radio_state("Bluetooth", enabled);
+    }
+
+    pub fn read_dark_mode() -> Option<bool> {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE,
+        };
+        unsafe {
+            let mut hkey = Default::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                0,
+                KEY_READ,
+                &mut hkey,
+            )
+            .is_err()
+            {
+                return None;
+            }
+            let mut val: u32 = 1;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            let mut kind = REG_VALUE_TYPE::default();
+            let ok = RegQueryValueExW(
+                hkey,
+                w!("AppsUseLightTheme"),
+                None,
+                Some(&mut kind),
+                Some(&mut val as *mut u32 as *mut u8),
+                Some(&mut size),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok {
+                Some(val == 0)
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn set_dark_mode(dark: bool) {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{
+            RegCloseKey, RegOpenKeyExW, RegSetValueExW, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD,
+        };
+        unsafe {
+            let mut hkey = Default::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                0,
+                KEY_WRITE,
+                &mut hkey,
+            )
+            .is_err()
+            {
+                return;
+            }
+            let v: u32 = if dark { 0 } else { 1 };
+            let bytes = v.to_le_bytes();
+            let _ = RegSetValueExW(hkey, w!("AppsUseLightTheme"), 0, REG_DWORD, Some(&bytes));
+            let _ = RegSetValueExW(hkey, w!("SystemUsesLightTheme"), 0, REG_DWORD, Some(&bytes));
+            let _ = RegCloseKey(hkey);
+        }
     }
 }
 

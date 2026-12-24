@@ -322,3 +322,13 @@ pub fn ease_horizon(x: f32) -> f32 {
     let u = 1.0 - t;
     (3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t).clamp(0.0, 1.0)
 }
+
+/// Silky macOS-style damped spring curve with gentle elastic overshoot and smooth settle.
+#[inline]
+pub fn spring_macos(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t == 0.0 || t == 1.0 {
+        return t;
+    }
+    1.0 - (-7.2 * t).exp() * (t * 8.4).cos()
+}

@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use super::system::{LiveSnapshot, LocalDateTime, SystemBackend};
-use super::theme::{ease_horizon, GlassTheme, Skin};
+use super::theme::{spring_macos, GlassTheme, Skin};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -96,7 +96,7 @@ impl AnimVal {
         }
         let elapsed = now.duration_since(self.started_at).as_secs_f32();
         let t = (elapsed / self.duration_s.max(0.001)).clamp(0.0, 1.0);
-        let e = ease_horizon(t);
+        let e = spring_macos(t);
         self.current = self.start + (self.target - self.start) * e;
         if t >= 1.0 {
             self.current = self.target;
@@ -171,6 +171,7 @@ pub struct AppState {
     last_brightness_write: Instant,
     last_audio_sync: Instant,
     last_full_sync: Instant,
+    radio_busy_until: Instant,
     sync_rx: Option<Receiver<LiveSnapshot>>,
     pub last_telemetry: Instant,
 
@@ -250,24 +251,24 @@ impl AppState {
             night_light: false,
             live_captions: false,
             quick_slots: saved_slots,
-            anim_wifi: AnimVal::new(0.0, 0.18),
-            anim_bt: AnimVal::new(0.0, 0.18),
-            anim_dark: AnimVal::new(if dark_mode { 1.0 } else { 0.0 }, 0.22),
-            anim_meter_b_hover: AnimVal::new(0.0, 0.18),
-            anim_meter_v_hover: AnimVal::new(0.0, 0.18),
+            anim_wifi: AnimVal::new(0.0, 0.34),
+            anim_bt: AnimVal::new(0.0, 0.34),
+            anim_dark: AnimVal::new(if dark_mode { 1.0 } else { 0.0 }, 0.34),
+            anim_meter_b_hover: AnimVal::new(0.0, 0.22),
+            anim_meter_v_hover: AnimVal::new(0.0, 0.22),
             anim_quick: [
-                AnimVal::new(0.0, 0.22),
-                AnimVal::new(if dark_mode { 1.0 } else { 0.0 }, 0.22),
-                AnimVal::new(0.0, 0.22),
-                AnimVal::new(0.0, 0.22),
-                AnimVal::new(0.0, 0.22),
-                AnimVal::new(0.0, 0.22),
-                AnimVal::new(0.0, 0.22),
-                AnimVal::new(0.0, 0.22),
+                AnimVal::new(0.0, 0.34),
+                AnimVal::new(if dark_mode { 1.0 } else { 0.0 }, 0.34),
+                AnimVal::new(0.0, 0.34),
+                AnimVal::new(0.0, 0.34),
+                AnimVal::new(0.0, 0.34),
+                AnimVal::new(0.0, 0.34),
+                AnimVal::new(0.0, 0.34),
+                AnimVal::new(0.0, 0.34),
             ],
-            anim_mute: AnimVal::new(0.0, 0.18),
-            anim_brightness: AnimVal::new(75.0, 0.14),
-            anim_volume: AnimVal::new(50.0, 0.14),
+            anim_mute: AnimVal::new(0.0, 0.28),
+            anim_brightness: AnimVal::new(75.0, 0.18),
+            anim_volume: AnimVal::new(50.0, 0.18),
             power_mode: PowerMode::Balanced,
             notifications: Vec::new(),
             dragging_brightness: false,
@@ -279,6 +280,7 @@ impl AppState {
             last_brightness_write: now - Duration::from_secs(1),
             last_audio_sync: now,
             last_full_sync: now - Duration::from_secs(10),
+            radio_busy_until: now - Duration::from_secs(1),
             sync_rx: None,
             last_telemetry: now,
             sys,
@@ -331,27 +333,37 @@ impl AppState {
                         self.anim_brightness.set_target(b as f32);
                     }
                 }
-                if let Some(won) = snap.wifi_on {
-                    self.wifi_on = won;
-                    self.anim_wifi.set_target(if won { 1.0 } else { 0.0 });
-                }
-                if let Some(ssid) = snap.wifi_ssid {
-                    self.wifi_name = ssid;
-                } else {
-                    self.wifi_name = if self.wifi_on {
-                        "Not connected".into()
+                let radio_settled = now >= self.radio_busy_until;
+                if radio_settled {
+                    if let Some(won) = snap.wifi_on {
+                        self.wifi_on = won;
+                        self.anim_wifi.set_target(if won { 1.0 } else { 0.0 });
+                    }
+                    if let Some(ssid) = snap.wifi_ssid {
+                        self.wifi_name = ssid;
                     } else {
-                        "Off".into()
-                    };
+                        self.wifi_name = if self.wifi_on {
+                            "Not connected".into()
+                        } else {
+                            "Off".into()
+                        };
+                    }
+                    if let Some(bon) = snap.bt_on {
+                        self.bt_on = bon;
+                        self.anim_bt.set_target(if bon { 1.0 } else { 0.0 });
+                    }
                 }
                 self.wifi_networks = snap.wifi_networks;
-
-                if let Some(bon) = snap.bt_on {
-                    self.bt_on = bon;
-                    self.anim_bt.set_target(if bon { 1.0 } else { 0.0 });
-                }
                 self.bt_devices = snap.bt_devices;
                 self.drives = snap.drives;
+                if let Some(is_dark) = snap.dark_mode {
+                    if is_dark != self.dark_mode {
+                        self.dark_mode = is_dark;
+                        let t = if is_dark { 1.0 } else { 0.0 };
+                        self.anim_dark.set_target(t);
+                        self.anim_quick[1].set_target(t);
+                    }
+                }
             }
         } else if now.duration_since(self.last_full_sync) >= Duration::from_secs(4) {
             self.trigger_background_sync();
@@ -445,8 +457,9 @@ impl AppState {
         } else {
             "Off".into()
         };
+        // Hold off background overwrite while Windows toggles the Wi-Fi radio (~2.8s).
+        self.radio_busy_until = Instant::now() + Duration::from_millis(2800);
         SystemBackend::set_wifi(self.wifi_on);
-        self.trigger_background_sync();
     }
 
     pub fn toggle_bt(&mut self) {
@@ -456,6 +469,7 @@ impl AppState {
             self.airplane = false;
             self.anim_quick[3].set_target(0.0);
         }
+        self.radio_busy_until = Instant::now() + Duration::from_millis(2500);
         SystemBackend::set_bluetooth(self.bt_on);
     }
 
@@ -465,8 +479,10 @@ impl AppState {
             1 => {
                 if self.dark_mode {
                     self.set_theme(GlassTheme::Daylight);
+                    SystemBackend::set_dark_mode(false);
                 } else {
                     self.set_theme(GlassTheme::RainPane);
+                    SystemBackend::set_dark_mode(true);
                 }
             }
             2 => {
@@ -481,13 +497,19 @@ impl AppState {
                     self.wifi_name = "Off".into();
                     self.anim_wifi.set_target(0.0);
                     self.anim_bt.set_target(0.0);
+                    self.radio_busy_until = Instant::now() + Duration::from_millis(2800);
                     SystemBackend::set_wifi(false);
                     SystemBackend::set_bluetooth(false);
-                    self.trigger_background_sync();
                 }
             }
-            4 => self.hotspot = !self.hotspot,
-            5 => self.night_light = !self.night_light,
+            4 => {
+                self.hotspot = !self.hotspot;
+                SystemBackend::open_hotspot();
+            }
+            5 => {
+                self.night_light = !self.night_light;
+                SystemBackend::open_night_light();
+            }
             6 => {
                 self.live_captions = !self.live_captions;
                 if self.live_captions {
