@@ -20,15 +20,8 @@ pub fn is_startup_enabled() -> bool {
             return false;
         }
         let mut data_len = 0u32;
-        let exists = RegQueryValueExW(
-            hkey,
-            VALUE_NAME,
-            None,
-            None,
-            None,
-            Some(&mut data_len),
-        )
-        .is_ok()
+        let exists = RegQueryValueExW(hkey, VALUE_NAME, None, None, None, Some(&mut data_len))
+            .is_ok()
             && data_len > 0;
         let _ = RegCloseKey(hkey);
         exists

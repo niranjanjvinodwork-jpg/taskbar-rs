@@ -15,10 +15,8 @@ use dock_anim_core::{
 use std::collections::HashMap;
 
 /// XAML target descriptors for Windows 11 `Taskbar.View.dll`.
-pub const XAML_APPS_HOST_SELECTORS: &[&str] = &[
-    "Taskbar.TaskbarFrameRepeater",
-    "Taskbar.TaskbarItemHost",
-];
+pub const XAML_APPS_HOST_SELECTORS: &[&str] =
+    &["Taskbar.TaskbarFrameRepeater", "Taskbar.TaskbarItemHost"];
 pub const XAML_CONTROL_CENTER_SELECTOR: &str = "SystemTray.OmniButton#ControlCenterButton";
 pub const XAML_NOTIFICATION_CENTER_SELECTOR: &str =
     "SystemTray.OmniButton#NotificationCenterButton";
@@ -209,7 +207,15 @@ mod tests {
         let mut engine = TaskbarDockEngine::new(settings.clone());
         let ctx = engine.monitor_mut(1, TaskbarEdge::Bottom);
 
-        ctx.upsert_native_item(&settings, 10, "Taskbar.TaskListButton", "Chrome", "Appid:Chrome", 500.0, 44.0);
+        ctx.upsert_native_item(
+            &settings,
+            10,
+            "Taskbar.TaskListButton",
+            "Chrome",
+            "Appid:Chrome",
+            500.0,
+            44.0,
+        );
         ctx.upsert_native_item(
             &settings,
             20,

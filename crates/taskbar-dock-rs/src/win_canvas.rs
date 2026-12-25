@@ -173,14 +173,7 @@ impl Canvas {
                     let ring = (1.0 - (d + 0.5).abs()).clamp(0.0, 1.0);
                     if ring > 0.0 {
                         let ba = (border_rgba.3 as f32 * ring) as u8;
-                        self.blend_pixel(
-                            px,
-                            py,
-                            border_rgba.2,
-                            border_rgba.1,
-                            border_rgba.0,
-                            ba,
-                        );
+                        self.blend_pixel(px, py, border_rgba.2, border_rgba.1, border_rgba.0, ba);
                     }
                 }
             }
@@ -221,7 +214,14 @@ impl Canvas {
     }
 
     /// Draw an exact native Windows 11 `IconBitmap` with smooth bilinear filtering.
-    pub fn blit_icon_bilinear(&mut self, icon: &IconBitmap, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32) {
+    pub fn blit_icon_bilinear(
+        &mut self,
+        icon: &IconBitmap,
+        dst_x: f32,
+        dst_y: f32,
+        dst_w: f32,
+        dst_h: f32,
+    ) {
         let Some(needed) = icon.width.checked_mul(icon.height) else {
             return;
         };
@@ -344,7 +344,14 @@ impl Canvas {
         for row in 0..head_h {
             let t = row as f32 / head_h as f32;
             let hw = size * 0.22 * (1.0 - t);
-            self.draw_rounded_rect(acx - hw, head_top + row as f32, (hw * 2.0).max(1.5), 1.5, 0.5, white);
+            self.draw_rounded_rect(
+                acx - hw,
+                head_top + row as f32,
+                (hw * 2.0).max(1.5),
+                1.5,
+                0.5,
+                white,
+            );
         }
         // Hollow interior of shaft for crisp outline look
         self.draw_rounded_rect(
@@ -366,10 +373,24 @@ impl Canvas {
             let ts = size * 0.09;
             self.draw_rounded_rect(tx - ts * 0.5, ty - ts * 0.5, ts, ts, ts * 0.3, white);
         }
-        self.draw_rounded_rect(gcx - gr * 0.85, gcy - gr * 0.85, gr * 1.7, gr * 1.7, gr * 0.85, white);
+        self.draw_rounded_rect(
+            gcx - gr * 0.85,
+            gcy - gr * 0.85,
+            gr * 1.7,
+            gr * 1.7,
+            gr * 0.85,
+            white,
+        );
         // Inner hole of gear
         let hr = gr * 0.40;
-        self.draw_rounded_rect(gcx - hr, gcy - hr, hr * 2.0, hr * 2.0, hr, (10, 146, 240, 255));
+        self.draw_rounded_rect(
+            gcx - hr,
+            gcy - hr,
+            hr * 2.0,
+            hr * 2.0,
+            hr,
+            (10, 146, 240, 255),
+        );
     }
 
     /// Draw a crisp dual-pane LiteFiles vector icon (modern dark-slate tile with cyan folder tab & split panes).
@@ -400,8 +421,22 @@ impl Canvas {
         let pane_h = size * 0.48;
         let pane_w = size * 0.31;
         let pr = (size * 0.06).max(1.5);
-        self.draw_rounded_rect(x + size * 0.16, pane_y, pane_w, pane_h, pr, (14, 165, 233, 215));
-        self.draw_rounded_rect(x + size * 0.53, pane_y, pane_w, pane_h, pr, (34, 211, 238, 175));
+        self.draw_rounded_rect(
+            x + size * 0.16,
+            pane_y,
+            pane_w,
+            pane_h,
+            pr,
+            (14, 165, 233, 215),
+        );
+        self.draw_rounded_rect(
+            x + size * 0.53,
+            pane_y,
+            pane_w,
+            pane_h,
+            pr,
+            (34, 211, 238, 175),
+        );
         // Subtle crisp file-row bars inside each pane.
         let bar_h = (size * 0.055).max(1.2);
         let bar_col = (240, 249, 255, 235);
@@ -454,10 +489,31 @@ impl Canvas {
         // Speaker body
         self.draw_rounded_rect(x, y + size * 0.32, size * 0.34, size * 0.36, 1.0, rgba);
         // Speaker cone
-        self.draw_rounded_rect(x + size * 0.25, y + size * 0.20, size * 0.26, size * 0.60, 1.5, rgba);
+        self.draw_rounded_rect(
+            x + size * 0.25,
+            y + size * 0.20,
+            size * 0.26,
+            size * 0.60,
+            1.5,
+            rgba,
+        );
         // Sound wave bar
-        self.draw_rounded_rect(x + size * 0.68, y + size * 0.30, 1.8, size * 0.40, 0.9, rgba);
-        self.draw_rounded_rect(x + size * 0.88, y + size * 0.18, 1.8, size * 0.64, 0.9, rgba);
+        self.draw_rounded_rect(
+            x + size * 0.68,
+            y + size * 0.30,
+            1.8,
+            size * 0.40,
+            0.9,
+            rgba,
+        );
+        self.draw_rounded_rect(
+            x + size * 0.88,
+            y + size * 0.18,
+            1.8,
+            size * 0.64,
+            0.9,
+            rgba,
+        );
     }
 
     /// Draw a crisp battery outline + live fill level for the Control Center pill.
@@ -486,11 +542,32 @@ impl Canvas {
     pub fn draw_bell_icon(&mut self, cx: f32, cy: f32, size: f32, rgba: (u8, u8, u8, u8)) {
         let s = size;
         // Bell dome
-        self.draw_rounded_rect(cx - s * 0.30, cy - s * 0.34, s * 0.60, s * 0.56, s * 0.28, rgba);
+        self.draw_rounded_rect(
+            cx - s * 0.30,
+            cy - s * 0.34,
+            s * 0.60,
+            s * 0.56,
+            s * 0.28,
+            rgba,
+        );
         // Bell skirt
-        self.draw_rounded_rect(cx - s * 0.40, cy + s * 0.14, s * 0.80, s * 0.14, s * 0.07, rgba);
+        self.draw_rounded_rect(
+            cx - s * 0.40,
+            cy + s * 0.14,
+            s * 0.80,
+            s * 0.14,
+            s * 0.07,
+            rgba,
+        );
         // Clapper
-        self.draw_rounded_rect(cx - s * 0.11, cy + s * 0.30, s * 0.22, s * 0.14, s * 0.07, rgba);
+        self.draw_rounded_rect(
+            cx - s * 0.11,
+            cy + s * 0.30,
+            s * 0.22,
+            s * 0.14,
+            s * 0.07,
+            rgba,
+        );
     }
 
     /// Draw a crisp anti-aliased upward chevron (`^`) for the System Tray overflow button.
@@ -503,9 +580,13 @@ impl Canvas {
         let p2 = (cx + half_w, cy + half_h);
 
         let min_x = (cx - half_w - stroke - 2.0).floor().max(0.0) as i32;
-        let max_x = (cx + half_w + stroke + 2.0).ceil().min(self.width as f32 - 1.0) as i32;
+        let max_x = (cx + half_w + stroke + 2.0)
+            .ceil()
+            .min(self.width as f32 - 1.0) as i32;
         let min_y = (cy - half_h - stroke - 2.0).floor().max(0.0) as i32;
-        let max_y = (cy + half_h + stroke + 2.0).ceil().min(self.height as f32 - 1.0) as i32;
+        let max_y = (cy + half_h + stroke + 2.0)
+            .ceil()
+            .min(self.height as f32 - 1.0) as i32;
 
         let seg_dist = |px: f32, py: f32, a: (f32, f32), b: (f32, f32)| -> f32 {
             let abx = b.0 - a.0;
@@ -521,8 +602,12 @@ impl Canvas {
 
         for y in min_y..=max_y {
             for x in min_x..=max_x {
-                let d = seg_dist(x as f32 + 0.5, y as f32 + 0.5, p0, p1)
-                    .min(seg_dist(x as f32 + 0.5, y as f32 + 0.5, p1, p2));
+                let d = seg_dist(x as f32 + 0.5, y as f32 + 0.5, p0, p1).min(seg_dist(
+                    x as f32 + 0.5,
+                    y as f32 + 0.5,
+                    p1,
+                    p2,
+                ));
                 let cov = (stroke * 0.5 + 0.65 - d).clamp(0.0, 1.0);
                 if cov > 0.01 {
                     let a = (rgba.3 as f32 * cov).round() as u8;
@@ -541,10 +626,21 @@ mod tests {
     fn glass_pill_renders_non_transparent_pixels() {
         let mut c = Canvas::new(120, 60);
         c.draw_pill_shadow(10.0, 10.0, 100.0, 40.0, 16.0, 6.0);
-        c.draw_glass_pill(10.0, 10.0, 100.0, 40.0, 16.0, (24, 28, 38, 190), (255, 255, 255, 65));
+        c.draw_glass_pill(
+            10.0,
+            10.0,
+            100.0,
+            40.0,
+            16.0,
+            (24, 28, 38, 190),
+            (255, 255, 255, 65),
+        );
         let center = c.pixels[(30 * 120 + 60) as usize];
         let alpha = (center >> 24) & 0xFF;
-        assert!(alpha > 150, "center pixel should be translucent-opaque glass");
+        assert!(
+            alpha > 150,
+            "center pixel should be translucent-opaque glass"
+        );
         // Corner far outside pill should stay fully transparent (click-through).
         assert_eq!(c.pixels[0], 0);
     }
@@ -554,8 +650,14 @@ mod tests {
         let mut c = Canvas::new(64, 64);
         c.draw_litefiles_icon(8.0, 8.0, 48.0);
         let center = c.pixels[32 * 64 + 32];
-        assert!(((center >> 24) & 0xFF) > 0, "litefiles icon center should be painted");
-        assert_eq!(c.pixels[0], 0, "corner outside icon should remain transparent");
+        assert!(
+            ((center >> 24) & 0xFF) > 0,
+            "litefiles icon center should be painted"
+        );
+        assert_eq!(
+            c.pixels[0], 0,
+            "corner outside icon should remain transparent"
+        );
     }
 
     #[test]

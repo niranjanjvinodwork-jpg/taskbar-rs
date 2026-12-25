@@ -43,7 +43,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, SendInput, UnregisterHotKey, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, VIRTUAL_KEY, VK_LWIN,
 };
-use windows::Win32::UI::Shell::{SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON};
+use windows::Win32::UI::Shell::{
+    SHGetFileInfoW, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW, GetClassLongPtrW, GetCursorPos,
@@ -51,12 +53,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW,
     SendMessageTimeoutW, SetForegroundWindow, SetTimer, ShowWindow, TrackPopupMenu,
-    TranslateMessage, UpdateLayeredWindow, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, HICON,
-    ICON_BIG, ICON_SMALL2, IDC_ARROW, MF_SEPARATOR, MF_STRING, MSG, SMTO_ABORTIFHUNG,
-    SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RETURNCMD, ULW_ALPHA, WM_CLOSE, WM_DESTROY, WM_GETICON, WM_HOTKEY,
-    WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    TranslateMessage, UpdateLayeredWindow, GCLP_HICON, GCLP_HICONSM, GWL_EXSTYLE, HICON, ICON_BIG,
+    ICON_SMALL2, IDC_ARROW, MF_SEPARATOR, MF_STRING, MSG, SMTO_ABORTIFHUNG, SM_CXSCREEN,
+    SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_RETURNCMD, ULW_ALPHA, WM_CLOSE, WM_DESTROY, WM_GETICON, WM_HOTKEY, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const TIMER_FRAME: usize = 1;
@@ -155,7 +157,11 @@ impl DockDib {
                 0,
                 0,
                 0,
-                if bold { FW_MEDIUM.0 as i32 } else { FW_NORMAL.0 as i32 },
+                if bold {
+                    FW_MEDIUM.0 as i32
+                } else {
+                    FW_NORMAL.0 as i32
+                },
                 0,
                 0,
                 0,
@@ -193,8 +199,7 @@ impl DockDib {
                 ..Default::default()
             };
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let Ok(dib) = CreateDIBSection(hdc_mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0)
-            else {
+            let Ok(dib) = CreateDIBSection(hdc_mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
                 let _ = DeleteDC(hdc_mem);
                 return false;
             };
@@ -531,20 +536,13 @@ fn restore_native_taskbar_rect(hwnd: HWND) {
     };
     let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
     let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
-    let (x, y, w, h) = ORIGINAL_TASKBAR_RECT
-        .get()
-        .copied()
-        .unwrap_or((0, (sh - 48).max(0), sw, 48));
+    let (x, y, w, h) =
+        ORIGINAL_TASKBAR_RECT
+            .get()
+            .copied()
+            .unwrap_or((0, (sh - 48).max(0), sw, 48));
     unsafe {
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOP,
-            x,
-            y,
-            w,
-            h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        let _ = SetWindowPos(hwnd, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
 }
@@ -615,15 +613,7 @@ fn toggle_system_tray_overflow(anchor_screen_x: i32, anchor_screen_y: i32) {
                 let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
                 let x = (anchor_screen_x - ow / 2).clamp(8, (sw - ow - 8).max(8));
                 let y = (anchor_screen_y - oh - 10).max(8);
-                let _ = SetWindowPos(
-                    ov,
-                    HWND_TOPMOST,
-                    x,
-                    y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_SHOWWINDOW,
-                );
+                let _ = SetWindowPos(ov, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
                 let _ = ShowWindow(ov, SW_SHOW);
                 let _ = SetForegroundWindow(ov);
                 return;
@@ -867,7 +857,8 @@ extern "system" {
 /// (`PW_RENDERFULLCONTENT = 2`) and downscale cleanly via `HALFTONE` `StretchBlt`.
 fn capture_window_preview(hwnd: HWND, max_w: i32, max_h: i32) -> Option<IconBitmap> {
     unsafe {
-        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        if !IsWindow(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool()
+        {
             return None;
         }
         let mut rect = RECT::default();
@@ -982,12 +973,10 @@ fn extract_icon_for_path(path: &str) -> Option<IconBitmap> {
             SIIGBF_ICONONLY,
         };
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        if let Ok(factory) =
-            SHCreateItemFromParsingName::<PCWSTR, _, IShellItemImageFactory>(
-                PCWSTR(wpath.as_ptr()),
-                None,
-            )
-        {
+        if let Ok(factory) = SHCreateItemFromParsingName::<PCWSTR, _, IShellItemImageFactory>(
+            PCWSTR(wpath.as_ptr()),
+            None,
+        ) {
             if let Ok(hbm) = factory.GetImage(
                 SIZE { cx: 64, cy: 64 },
                 SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK,
@@ -1091,7 +1080,10 @@ struct EnumData {
     windows: Vec<HWND>,
 }
 
-extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> windows::Win32::Foundation::BOOL {
+extern "system" fn enum_windows_proc(
+    hwnd: HWND,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::BOOL {
     unsafe {
         let data = &mut *(lparam.0 as *mut EnumData);
         if is_app_window(hwnd, data.self_hwnd) {
@@ -1184,7 +1176,11 @@ fn build_pinned_cache(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<Cache
         }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             let base = PathBuf::from(local);
-            litefiles_candidates.push(base.join("Programs").join("litefiles").join("litefiles.exe"));
+            litefiles_candidates.push(
+                base.join("Programs")
+                    .join("litefiles")
+                    .join("litefiles.exe"),
+            );
             litefiles_candidates.push(base.join("litefiles").join("litefiles.exe"));
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
@@ -1229,9 +1225,8 @@ fn build_pinned_cache(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<Cache
         let insert_at = pinned.len().min(1);
         let cache_key = "uri:ms-windows-store:".to_string();
         let icon = icon_cache.get(&cache_key).cloned().or_else(|| {
-            let loaded = extract_icon_for_path(
-                "shell:AppsFolder\\Microsoft.WindowsStore_8wekyb3d8bbwe!App",
-            );
+            let loaded =
+                extract_icon_for_path("shell:AppsFolder\\Microsoft.WindowsStore_8wekyb3d8bbwe!App");
             if let Some(ref bmp) = loaded {
                 icon_cache.insert(cache_key.clone(), bmp.clone());
             }
@@ -1250,7 +1245,10 @@ fn build_pinned_cache(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<Cache
 
     // Ensure Dell Update is always pinned right after Microsoft Store (uses real DellUpdate.exe icon
     // when installed there, otherwise our crisp blue-arrow-and-gear vector icon).
-    if !seen_keys.iter().any(|k| k.contains("dell update") || k.contains("dellupdate")) {
+    if !seen_keys
+        .iter()
+        .any(|k| k.contains("dell update") || k.contains("dellupdate"))
+    {
         let dell_uwp_candidates = [
             "shell:AppsFolder\\DellInc.DellUpdate_htrsf667h5kn2!App",
             "shell:AppsFolder\\DellInc.DellUpdateforWindowsUniversal_htrsf667h5kn2!App",
@@ -1276,9 +1274,7 @@ fn build_pinned_cache(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<Cache
         } else {
             None
         };
-        let launch_target = existing_exe
-            .unwrap_or(dell_uwp_candidates[0])
-            .to_string();
+        let launch_target = existing_exe.unwrap_or(dell_uwp_candidates[0]).to_string();
         let insert_at = pinned.len().min(2);
         pinned.insert(
             insert_at,
@@ -1349,10 +1345,7 @@ fn refresh_entries(state: &mut AppState) {
         let win_id = hwnd.0 as usize as u64;
         let title = window_title(hwnd);
         let exe = process_exe_path(hwnd);
-        let exe_key = exe
-            .as_deref()
-            .unwrap_or(&title)
-            .to_lowercase();
+        let exe_key = exe.as_deref().unwrap_or(&title).to_lowercase();
         let icon = if let Some(cached) = state.icon_cache.get(&exe_key) {
             Some(cached.clone())
         } else {
@@ -1550,7 +1543,8 @@ fn render_and_present(state: &mut AppState) {
         true
     } else if cursor.y >= state.screen_h - 6 {
         true
-    } else if state.dock_revealed && local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0) {
+    } else if state.dock_revealed && local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0)
+    {
         true
     } else {
         false
@@ -1570,9 +1564,7 @@ fn render_and_present(state: &mut AppState) {
     }
     let reveal_animating = (state.dock_reveal - prev_reveal).abs() > 0.0005;
 
-    let preview_waiting = state
-        .hover_app_id
-        .is_some()
+    let preview_waiting = state.hover_app_id.is_some()
         && state
             .hover_started_at
             .map(|t| t.elapsed() < std::time::Duration::from_secs(2))
@@ -1638,8 +1630,13 @@ fn render_and_present(state: &mut AppState) {
         let mut new_items = Vec::with_capacity(count);
         for (i, entry) in state.entries.iter().enumerate() {
             let anchor = (apps_base_x + pad_x + (i as f32 + 0.5) * BASE_ITEM_SLOT) as f64;
-            let mut item =
-                TaskbarItem::new(entry.id, ButtonKind::App, anchor, BASE_ITEM_SLOT as f64, true);
+            let mut item = TaskbarItem::new(
+                entry.id,
+                ButtonKind::App,
+                anchor,
+                BASE_ITEM_SLOT as f64,
+                true,
+            );
             if let Some(prev) = state.apps_anim.items.iter().find(|p| p.id == entry.id) {
                 item.wave_scale = prev.wave_scale;
                 item.wave_translate_main = prev.wave_translate_main;
@@ -1676,9 +1673,14 @@ fn render_and_present(state: &mut AppState) {
     } else {
         (255, 255, 255, 62)
     };
-    state
-        .canvas
-        .draw_pill_shadow(apps_x, pill_top, apps_w, PILL_HEIGHT, 18.0, if over_apps { 12.0 } else { 9.0 });
+    state.canvas.draw_pill_shadow(
+        apps_x,
+        pill_top,
+        apps_w,
+        PILL_HEIGHT,
+        18.0,
+        if over_apps { 12.0 } else { 9.0 },
+    );
     state.canvas.draw_glass_pill(
         apps_x,
         pill_top,
@@ -1703,7 +1705,12 @@ fn render_and_present(state: &mut AppState) {
         let draw_x = cx - size * 0.5;
         let draw_y = bottom_y - size;
 
-        entry.hit_rect = (cx - BASE_ITEM_SLOT * 0.5, pill_top, BASE_ITEM_SLOT, PILL_HEIGHT);
+        entry.hit_rect = (
+            cx - BASE_ITEM_SLOT * 0.5,
+            pill_top,
+            BASE_ITEM_SLOT,
+            PILL_HEIGHT,
+        );
 
         // Soft hover spotlight directly behind the hovered icon inside the bar.
         if over_apps && state.apps_anim.closest_index == Some(i) {
@@ -1718,17 +1725,34 @@ fn render_and_present(state: &mut AppState) {
         }
 
         if matches!(entry.action, EntryAction::StartMenu) {
-            state.canvas.draw_start_logo(draw_x + size * 0.10, draw_y + size * 0.10, size * 0.80);
-        } else if let Some(ref bmp) = entry.icon {
-            state.canvas.blit_icon_bilinear(bmp, draw_x, draw_y, size, size);
-        } else if entry.label.eq_ignore_ascii_case("LiteFiles") {
-            state.canvas.draw_litefiles_icon(draw_x + size * 0.06, draw_y + size * 0.06, size * 0.88);
-        } else if entry.label.eq_ignore_ascii_case("Dell Update") {
-            state.canvas.draw_dell_update_icon(draw_x + size * 0.08, draw_y + size * 0.08, size * 0.84);
-        } else {
             state
                 .canvas
-                .draw_rounded_rect(draw_x + 4.0, draw_y + 4.0, size - 8.0, size - 8.0, 8.0, (96, 165, 250, 220));
+                .draw_start_logo(draw_x + size * 0.10, draw_y + size * 0.10, size * 0.80);
+        } else if let Some(ref bmp) = entry.icon {
+            state
+                .canvas
+                .blit_icon_bilinear(bmp, draw_x, draw_y, size, size);
+        } else if entry.label.eq_ignore_ascii_case("LiteFiles") {
+            state.canvas.draw_litefiles_icon(
+                draw_x + size * 0.06,
+                draw_y + size * 0.06,
+                size * 0.88,
+            );
+        } else if entry.label.eq_ignore_ascii_case("Dell Update") {
+            state.canvas.draw_dell_update_icon(
+                draw_x + size * 0.08,
+                draw_y + size * 0.08,
+                size * 0.84,
+            );
+        } else {
+            state.canvas.draw_rounded_rect(
+                draw_x + 4.0,
+                draw_y + 4.0,
+                size - 8.0,
+                size - 8.0,
+                8.0,
+                (96, 165, 250, 220),
+            );
         }
 
         // Running / focused indicator dot beneath icon inside the pill.
@@ -1773,11 +1797,9 @@ fn render_and_present(state: &mut AppState) {
                         None => true,
                     };
                     if need_capture {
-                        if let Some(bmp) = capture_window_preview(
-                            HWND(hwnd as *mut c_void),
-                            248,
-                            110,
-                        ) {
+                        if let Some(bmp) =
+                            capture_window_preview(HWND(hwnd as *mut c_void), 248, 110)
+                        {
                             state.preview_cache = Some((hwnd, std::time::Instant::now(), bmp));
                         } else {
                             state.preview_cache = None;
@@ -1843,9 +1865,27 @@ fn render_and_present(state: &mut AppState) {
         state.tray_anim.items[2].size = nc_w as f64;
     } else {
         state.tray_anim.items = vec![
-            TaskbarItem::new(9000, ButtonKind::ControlCenter, (ov_base_x + ov_w * 0.5) as f64, ov_w as f64, true),
-            TaskbarItem::new(9001, ButtonKind::ControlCenter, (cc_base_x + cc_w * 0.5) as f64, cc_w as f64, true),
-            TaskbarItem::new(9002, ButtonKind::NotificationCenter, (nc_base_x + nc_w * 0.5) as f64, nc_w as f64, true),
+            TaskbarItem::new(
+                9000,
+                ButtonKind::ControlCenter,
+                (ov_base_x + ov_w * 0.5) as f64,
+                ov_w as f64,
+                true,
+            ),
+            TaskbarItem::new(
+                9001,
+                ButtonKind::ControlCenter,
+                (cc_base_x + cc_w * 0.5) as f64,
+                cc_w as f64,
+                true,
+            ),
+            TaskbarItem::new(
+                9002,
+                ButtonKind::NotificationCenter,
+                (nc_base_x + nc_w * 0.5) as f64,
+                nc_w as f64,
+                true,
+            ),
         ];
     }
     let over_tray = local_y >= pill_top - 16.0
@@ -1883,29 +1923,40 @@ fn render_and_present(state: &mut AppState) {
     if state.settings.tray_pill.unified_pill {
         let tx = tray_base_x - tray_expand * 0.5;
         let tw = tray_base_w + tray_expand;
-        state.canvas.draw_pill_shadow(tx, pill_top, tw, PILL_HEIGHT, 16.0, tray_shadow);
-        state.canvas.draw_glass_pill(
-            tx,
-            pill_top,
-            tw,
-            PILL_HEIGHT,
-            16.0,
-            tray_fill,
-            tray_border,
-        );
+        state
+            .canvas
+            .draw_pill_shadow(tx, pill_top, tw, PILL_HEIGHT, 16.0, tray_shadow);
+        state
+            .canvas
+            .draw_glass_pill(tx, pill_top, tw, PILL_HEIGHT, 16.0, tray_fill, tray_border);
         // Subtle vertical dividers between Overflow (^), Control Center & Notification Center.
-        state
-            .canvas
-            .draw_rounded_rect(cc_base_x - 1.0, pill_top + 14.0, 1.0, PILL_HEIGHT - 28.0, 0.5, (255, 255, 255, 45));
-        state
-            .canvas
-            .draw_rounded_rect(nc_base_x - 1.0, pill_top + 14.0, 1.0, PILL_HEIGHT - 28.0, 0.5, (255, 255, 255, 45));
+        state.canvas.draw_rounded_rect(
+            cc_base_x - 1.0,
+            pill_top + 14.0,
+            1.0,
+            PILL_HEIGHT - 28.0,
+            0.5,
+            (255, 255, 255, 45),
+        );
+        state.canvas.draw_rounded_rect(
+            nc_base_x - 1.0,
+            pill_top + 14.0,
+            1.0,
+            PILL_HEIGHT - 28.0,
+            0.5,
+            (255, 255, 255, 45),
+        );
     } else {
         let cc_group_x = ov_base_x - 6.0;
         let cc_group_w = (cc_base_x + cc_w + 6.0) - cc_group_x;
-        state
-            .canvas
-            .draw_pill_shadow(cc_group_x, pill_top, cc_group_w, PILL_HEIGHT, 16.0, tray_shadow);
+        state.canvas.draw_pill_shadow(
+            cc_group_x,
+            pill_top,
+            cc_group_w,
+            PILL_HEIGHT,
+            16.0,
+            tray_shadow,
+        );
         state.canvas.draw_glass_pill(
             cc_group_x,
             pill_top,
@@ -1915,9 +1966,14 @@ fn render_and_present(state: &mut AppState) {
             tray_fill,
             tray_border,
         );
-        state
-            .canvas
-            .draw_pill_shadow(nc_base_x - 6.0, pill_top, nc_w + 12.0, PILL_HEIGHT, 16.0, tray_shadow);
+        state.canvas.draw_pill_shadow(
+            nc_base_x - 6.0,
+            pill_top,
+            nc_w + 12.0,
+            PILL_HEIGHT,
+            16.0,
+            tray_shadow,
+        );
         state.canvas.draw_glass_pill(
             nc_base_x - 6.0,
             pill_top,
@@ -1953,7 +2009,11 @@ fn render_and_present(state: &mut AppState) {
             11.0,
             (255, 255, 255, 26),
         );
-        state.hovered_tooltip = Some(("Control Center (Quick Settings)".to_string(), cc_base_x + cc_w * 0.5, pill_top - 10.0));
+        state.hovered_tooltip = Some((
+            "Control Center (Quick Settings)".to_string(),
+            cc_base_x + cc_w * 0.5,
+            pill_top - 10.0,
+        ));
     } else if over_tray && local_x >= nc_base_x && local_x <= nc_base_x + nc_w {
         state.canvas.draw_rounded_rect(
             nc_base_x + 2.0,
@@ -1963,14 +2023,20 @@ fn render_and_present(state: &mut AppState) {
             11.0,
             (255, 255, 255, 26),
         );
-        state.hovered_tooltip = Some(("Notification Center".to_string(), nc_base_x + nc_w * 0.5, pill_top - 10.0));
+        state.hovered_tooltip = Some((
+            "Notification Center".to_string(),
+            nc_base_x + nc_w * 0.5,
+            pill_top - 10.0,
+        ));
     }
 
     // Draw System Tray Overflow chevron (`^`) glyph.
     let ov_lift = (ov_scale - 1.0) * 10.0;
     let ov_cy = pill_top + PILL_HEIGHT * 0.5 - ov_lift;
     let white = (241, 245, 249, 248);
-    state.canvas.draw_chevron_up_icon(ov_base_x + ov_w * 0.5, ov_cy, 18.0, white);
+    state
+        .canvas
+        .draw_chevron_up_icon(ov_base_x + ov_w * 0.5, ov_cy, 18.0, white);
 
     // Draw Control Center glyphs (Wi-Fi + Volume + Battery).
     let mut power = SYSTEM_POWER_STATUS::default();
@@ -1983,14 +2049,22 @@ fn render_and_present(state: &mut AppState) {
     let charging = power.ACLineStatus == 1;
     let cc_lift = (cc_scale - 1.0) * 10.0;
     let cc_cy = pill_top + PILL_HEIGHT * 0.5 - cc_lift;
-    state.canvas.draw_wifi_icon(cc_base_x + 24.0, cc_cy, 19.0, white);
-    state.canvas.draw_volume_icon(cc_base_x + 46.0, cc_cy - 9.0, 18.0, white);
-    state.canvas.draw_battery_icon(cc_base_x + 73.0, cc_cy - 7.5, 26.0, 15.0, bat_pct, charging);
+    state
+        .canvas
+        .draw_wifi_icon(cc_base_x + 24.0, cc_cy, 19.0, white);
+    state
+        .canvas
+        .draw_volume_icon(cc_base_x + 46.0, cc_cy - 9.0, 18.0, white);
+    state
+        .canvas
+        .draw_battery_icon(cc_base_x + 73.0, cc_cy - 7.5, 26.0, 15.0, bat_pct, charging);
 
     // Draw Bell icon for Notification Center.
     let nc_lift = (nc_scale - 1.0) * 10.0;
     let nc_cy = pill_top + PILL_HEIGHT * 0.5 - nc_lift;
-    state.canvas.draw_bell_icon(nc_base_x + nc_w - 20.0, nc_cy, 18.0, white);
+    state
+        .canvas
+        .draw_bell_icon(nc_base_x + nc_w - 20.0, nc_cy, 18.0, white);
 
     // Draw frosted-glass tab preview card with live active page snapshot for hovered running apps.
     let preview_box = state.hovered_preview.as_ref().map(|card| {
@@ -2011,28 +2085,26 @@ fn render_and_present(state: &mut AppState) {
         );
         // Header mini icon & active status dot.
         if let Some(ref bmp) = card.icon {
-            state.canvas.blit_icon_bilinear(bmp, px + 12.0, py + 9.0, 18.0, 18.0);
+            state
+                .canvas
+                .blit_icon_bilinear(bmp, px + 12.0, py + 9.0, 18.0, 18.0);
         }
         let dot_col = if card.is_active {
             (96, 205, 255, 255)
         } else {
             (148, 163, 184, 190)
         };
-        state.canvas.draw_rounded_rect(px + pw - 18.0, py + 14.0, 7.0, 7.0, 3.5, dot_col);
+        state
+            .canvas
+            .draw_rounded_rect(px + pw - 18.0, py + 14.0, 7.0, 7.0, 3.5, dot_col);
         // Inner live preview frame.
         let ix = px + 10.0;
         let iy = py + 34.0;
         let iw = pw - 20.0;
         let ih = ph - 66.0;
-        state.canvas.draw_glass_pill(
-            ix,
-            iy,
-            iw,
-            ih,
-            10.0,
-            (14, 18, 28, 232),
-            (255, 255, 255, 44),
-        );
+        state
+            .canvas
+            .draw_glass_pill(ix, iy, iw, ih, 10.0, (14, 18, 28, 232), (255, 255, 255, 44));
         if let Some(ref snap) = card.snapshot {
             let max_sw = iw - 6.0;
             let max_sh = ih - 6.0;
@@ -2044,13 +2116,38 @@ fn render_and_present(state: &mut AppState) {
             state.canvas.blit_icon_bilinear(snap, dx, dy, dw, dh);
         } else {
             // Fallback for minimized / protected windows: clean icon preview.
-            state.canvas.draw_rounded_rect(ix + iw - 42.0, iy + 8.0, 6.0, 6.0, 3.0, (255, 255, 255, 55));
-            state.canvas.draw_rounded_rect(ix + iw - 30.0, iy + 8.0, 6.0, 6.0, 3.0, (255, 255, 255, 55));
-            state.canvas.draw_rounded_rect(ix + iw - 18.0, iy + 8.0, 6.0, 6.0, 3.0, (248, 113, 113, 145));
+            state.canvas.draw_rounded_rect(
+                ix + iw - 42.0,
+                iy + 8.0,
+                6.0,
+                6.0,
+                3.0,
+                (255, 255, 255, 55),
+            );
+            state.canvas.draw_rounded_rect(
+                ix + iw - 30.0,
+                iy + 8.0,
+                6.0,
+                6.0,
+                3.0,
+                (255, 255, 255, 55),
+            );
+            state.canvas.draw_rounded_rect(
+                ix + iw - 18.0,
+                iy + 8.0,
+                6.0,
+                6.0,
+                3.0,
+                (248, 113, 113, 145),
+            );
             if let Some(ref bmp) = card.icon {
-                state
-                    .canvas
-                    .blit_icon_bilinear(bmp, ix + iw * 0.5 - 24.0, iy + (ih - 48.0) * 0.5, 48.0, 48.0);
+                state.canvas.blit_icon_bilinear(
+                    bmp,
+                    ix + iw * 0.5 - 24.0,
+                    iy + (ih - 48.0) * 0.5,
+                    48.0,
+                    48.0,
+                );
             }
         }
         (
@@ -2161,7 +2258,16 @@ fn render_and_present(state: &mut AppState) {
                 0x00CBD5E1,
                 (DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
             );
-            fix_alpha_rect(dst, &state.canvas.pixels, w, h, px - 2, py - 2, pw + 4, ph + 4);
+            fix_alpha_rect(
+                dst,
+                &state.canvas.pixels,
+                w,
+                h,
+                px - 2,
+                py - 2,
+                pw + 4,
+                ph + 4,
+            );
         }
 
         // Draw tooltip label centered and fix alpha only inside tooltip rect.
@@ -2177,7 +2283,16 @@ fn render_and_present(state: &mut AppState) {
                 0x00F8FAFC,
                 (DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
             );
-            fix_alpha_rect(dst, &state.canvas.pixels, w, h, tx - 2, ty - 2, tw + 4, th + 4);
+            fix_alpha_rect(
+                dst,
+                &state.canvas.pixels,
+                w,
+                h,
+                tx - 2,
+                ty - 2,
+                tw + 4,
+                th + 4,
+            );
         }
 
         let pt_src = POINT { x: 0, y: 0 };
@@ -2389,13 +2504,28 @@ fn show_context_menu(hwnd: HWND) {
             w!("Refresh Wallpaper & Desktop"),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_TASKBAR, w!("Show / Hide Native Taskbar"));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_UNIFIED, w!("Toggle Unified / Split Tray Pill"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_TOGGLE_TASKBAR,
+            w!("Show / Hide Native Taskbar"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_TOGGLE_UNIFIED,
+            w!("Toggle Unified / Split Tray Pill"),
+        );
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_AUTOHIDE, autohide_label);
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_STARTUP, startup_label);
         let _ = AppendMenuW(menu, MF_STRING, MENU_REFRESH, w!("Refresh Apps"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Exit Taskbar RS (Ctrl+Alt+Q)"));
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_EXIT,
+            w!("Exit Taskbar RS (Ctrl+Alt+Q)"),
+        );
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);

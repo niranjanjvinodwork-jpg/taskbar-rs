@@ -44,14 +44,18 @@ impl Skin {
             Skin::Deck => Skin::Horizon,
         }
     }
+}
 
-    pub fn from_str(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
+impl std::str::FromStr for Skin {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.trim().to_ascii_lowercase().as_str() {
             "classic" => Skin::Classic,
             "aurora" => Skin::Aurora,
             "deck" => Skin::Deck,
             _ => Skin::Horizon,
-        }
+        })
     }
 }
 
@@ -95,17 +99,6 @@ impl GlassTheme {
                 | GlassTheme::RainPane
                 | GlassTheme::WhiskyFire
         )
-    }
-
-    pub fn from_str(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "laekjavik" => GlassTheme::Laekjavik,
-            "aurora" | "alaskanaurora" => GlassTheme::AlaskanAurora,
-            "midnight" => GlassTheme::Midnight,
-            "rainpane" | "rain" => GlassTheme::RainPane,
-            "whiskyfire" | "whisky" => GlassTheme::WhiskyFire,
-            _ => GlassTheme::Daylight,
-        }
     }
 
     /// Backdrop gradient colors (top, mid, bottom, bloom_primary, bloom_secondary)
@@ -276,8 +269,13 @@ pub fn rgba(r: u8, g: u8, b: u8, a: f32) -> Color {
 
 #[inline]
 pub fn with_alpha(c: Color, alpha_mult: f32) -> Color {
-    Color::from_rgba(c.red(), c.green(), c.blue(), (c.alpha() * alpha_mult).clamp(0.0, 1.0))
-        .unwrap_or(c)
+    Color::from_rgba(
+        c.red(),
+        c.green(),
+        c.blue(),
+        (c.alpha() * alpha_mult).clamp(0.0, 1.0),
+    )
+    .unwrap_or(c)
 }
 
 #[inline]
@@ -331,4 +329,19 @@ pub fn spring_macos(t: f32) -> f32 {
         return t;
     }
     1.0 - (-7.2 * t).exp() * (t * 8.4).cos()
+}
+
+impl std::str::FromStr for GlassTheme {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(match s.trim().to_ascii_lowercase().as_str() {
+            "laekjavik" => GlassTheme::Laekjavik,
+            "aurora" | "alaskanaurora" => GlassTheme::AlaskanAurora,
+            "midnight" => GlassTheme::Midnight,
+            "rainpane" | "rain" => GlassTheme::RainPane,
+            "whiskyfire" | "whisky" => GlassTheme::WhiskyFire,
+            _ => GlassTheme::Daylight,
+        })
+    }
 }

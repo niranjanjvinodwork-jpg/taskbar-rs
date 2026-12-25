@@ -122,7 +122,15 @@ pub fn draw_icon(pixmap: &mut Pixmap, icon: Icon, x: f32, y: f32, size: f32, col
             let st = stroke_style(2.1);
             for r in [11.2_f32, 7.6, 4.2] {
                 let mut pb = PathBuilder::new();
-                arc_path(&mut pb, 12.0, 18.2, r, -135.0_f32.to_radians(), -45.0_f32.to_radians(), 18);
+                arc_path(
+                    &mut pb,
+                    12.0,
+                    18.2,
+                    r,
+                    -135.0_f32.to_radians(),
+                    -45.0_f32.to_radians(),
+                    18,
+                );
                 if let Some(path) = pb.finish() {
                     pixmap.stroke_path(&path, &paint, &st, tf, None);
                 }
@@ -177,7 +185,15 @@ pub fn draw_icon(pixmap: &mut Pixmap, icon: Icon, x: f32, y: f32, size: f32, col
             let st = stroke_style(1.9);
             for r in [4.2_f32, 7.6] {
                 let mut pb = PathBuilder::new();
-                arc_path(&mut pb, 12.5, 12.0, r, -45.0_f32.to_radians(), 45.0_f32.to_radians(), 12);
+                arc_path(
+                    &mut pb,
+                    12.5,
+                    12.0,
+                    r,
+                    -45.0_f32.to_radians(),
+                    45.0_f32.to_radians(),
+                    12,
+                );
                 if let Some(path) = pb.finish() {
                     pixmap.stroke_path(&path, &paint, &st, tf, None);
                 }
@@ -249,7 +265,15 @@ pub fn draw_icon(pixmap: &mut Pixmap, icon: Icon, x: f32, y: f32, size: f32, col
                 pixmap.stroke_path(&path, &paint, &stroke_style(1.8), tf, None);
             }
             let mut pb = PathBuilder::new();
-            arc_path(&mut pb, 12.0, 12.0, 8.6, 90.0_f32.to_radians(), 270.0_f32.to_radians(), 20);
+            arc_path(
+                &mut pb,
+                12.0,
+                12.0,
+                8.6,
+                90.0_f32.to_radians(),
+                270.0_f32.to_radians(),
+                20,
+            );
             pb.close();
             if let Some(path) = pb.finish() {
                 pixmap.fill_path(&path, &paint, FillRule::Winding, tf, None);
@@ -269,7 +293,15 @@ pub fn draw_icon(pixmap: &mut Pixmap, icon: Icon, x: f32, y: f32, size: f32, col
             }
             // Handle
             let mut pb = PathBuilder::new();
-            arc_path(&mut pb, 16.4, 12.8, 2.6, -75.0_f32.to_radians(), 80.0_f32.to_radians(), 10);
+            arc_path(
+                &mut pb,
+                16.4,
+                12.8,
+                2.6,
+                -75.0_f32.to_radians(),
+                80.0_f32.to_radians(),
+                10,
+            );
             if let Some(path) = pb.finish() {
                 pixmap.stroke_path(&path, &paint, &stroke_style(1.8), tf, None);
             }
@@ -325,7 +357,15 @@ pub fn draw_icon(pixmap: &mut Pixmap, icon: Icon, x: f32, y: f32, size: f32, col
             }
             for r in [5.0_f32, 8.2] {
                 let mut pb = PathBuilder::new();
-                arc_path(&mut pb, 12.0, 10.2, r, 145.0_f32.to_radians(), 395.0_f32.to_radians(), 22);
+                arc_path(
+                    &mut pb,
+                    12.0,
+                    10.2,
+                    r,
+                    145.0_f32.to_radians(),
+                    395.0_f32.to_radians(),
+                    22,
+                );
                 if let Some(path) = pb.finish() {
                     pixmap.stroke_path(&path, &paint, &st, tf, None);
                 }
@@ -353,7 +393,15 @@ pub fn draw_icon(pixmap: &mut Pixmap, icon: Icon, x: f32, y: f32, size: f32, col
             }
             // Half sun
             let mut pb = PathBuilder::new();
-            arc_path(&mut pb, 12.0, 16.2, 4.8, std::f32::consts::PI, std::f32::consts::TAU, 18);
+            arc_path(
+                &mut pb,
+                12.0,
+                16.2,
+                4.8,
+                std::f32::consts::PI,
+                std::f32::consts::TAU,
+                18,
+            );
             pb.close();
             if let Some(path) = pb.finish() {
                 pixmap.fill_path(&path, &paint, FillRule::Winding, tf, None);
@@ -424,7 +472,15 @@ pub fn draw_icon(pixmap: &mut Pixmap, icon: Icon, x: f32, y: f32, size: f32, col
             let mut pb = PathBuilder::new();
             pb.move_to(8.0, 10.5);
             pb.line_to(8.0, 7.2);
-            arc_path(&mut pb, 12.0, 7.2, 4.0, std::f32::consts::PI, std::f32::consts::TAU, 12);
+            arc_path(
+                &mut pb,
+                12.0,
+                7.2,
+                4.0,
+                std::f32::consts::PI,
+                std::f32::consts::TAU,
+                12,
+            );
             pb.line_to(16.0, 10.5);
             if let Some(path) = pb.finish() {
                 pixmap.stroke_path(&path, &paint, &stroke_style(1.8), tf, None);
@@ -441,7 +497,15 @@ pub fn draw_icon(pixmap: &mut Pixmap, icon: Icon, x: f32, y: f32, size: f32, col
         }
         Icon::Refresh => {
             let mut pb = PathBuilder::new();
-            arc_path(&mut pb, 12.0, 12.0, 7.6, -40.0_f32.to_radians(), 260.0_f32.to_radians(), 24);
+            arc_path(
+                &mut pb,
+                12.0,
+                12.0,
+                7.6,
+                -40.0_f32.to_radians(),
+                260.0_f32.to_radians(),
+                24,
+            );
             if let Some(path) = pb.finish() {
                 pixmap.stroke_path(&path, &paint, &stroke_style(1.9), tf, None);
             }
@@ -581,7 +645,13 @@ pub fn draw_battery_cell(
     let mut pb = PathBuilder::new();
     rounded_rect_path(&mut pb, x + (w - nub_w) * 0.5, y, nub_w, nub_h + 1.5, 1.5);
     if let Some(path) = pb.finish() {
-        pixmap.fill_path(&path, &fill_paint(border_color), FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &fill_paint(border_color),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 
     // Outer glass cell background
@@ -589,7 +659,13 @@ pub fn draw_battery_cell(
     rounded_rect_path(&mut pb, x, body_y, w, body_h, radius);
     if let Some(path) = pb.finish() {
         let bg = Color::from_rgba(1.0, 1.0, 1.0, 0.14).unwrap();
-        pixmap.fill_path(&path, &fill_paint(bg), FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &fill_paint(bg),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 
     // Liquid fill from bottom
@@ -599,7 +675,14 @@ pub fn draw_battery_cell(
     if inner_h > 1.0 {
         let fy = body_y + body_h - pad - inner_h;
         let mut pb = PathBuilder::new();
-        rounded_rect_path(&mut pb, x + pad, fy, inner_w, inner_h, (radius - pad * 0.6).max(2.0));
+        rounded_rect_path(
+            &mut pb,
+            x + pad,
+            fy,
+            inner_w,
+            inner_h,
+            (radius - pad * 0.6).max(2.0),
+        );
         if let Some(path) = pb.finish() {
             if let Some(shader) = LinearGradient::new(
                 Point::from_xy(x, fy),
@@ -627,7 +710,13 @@ pub fn draw_battery_cell(
             width: if w > 40.0 { 2.0 } else { 1.4 },
             ..Stroke::default()
         };
-        pixmap.stroke_path(&path, &fill_paint(border_color), &st, Transform::identity(), None);
+        pixmap.stroke_path(
+            &path,
+            &fill_paint(border_color),
+            &st,
+            Transform::identity(),
+            None,
+        );
     }
 }
 

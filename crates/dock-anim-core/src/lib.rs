@@ -84,7 +84,11 @@ mod tests {
             ButtonKind::App
         );
         assert_eq!(
-            classify_button("SystemTray.OmniButton", "Quick Settings", "ControlCenterButton"),
+            classify_button(
+                "SystemTray.OmniButton",
+                "Quick Settings",
+                "ControlCenterButton"
+            ),
             ButtonKind::ControlCenter
         );
         assert_eq!(

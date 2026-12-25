@@ -88,9 +88,7 @@ pub fn compute_transform_origin(
         0.5
     };
 
-    let y_origin = if edge.is_vertical() {
-        0.5
-    } else if disable_vertical_bounce {
+    let y_origin = if edge.is_vertical() || disable_vertical_bounce {
         0.5
     } else if edge == TaskbarEdge::Top {
         0.0
@@ -136,7 +134,13 @@ pub struct TaskbarItem {
 }
 
 impl TaskbarItem {
-    pub fn new(id: u64, kind: ButtonKind, original_anchor: f64, size: f64, animatable: bool) -> Self {
+    pub fn new(
+        id: u64,
+        kind: ButtonKind,
+        original_anchor: f64,
+        size: f64,
+        animatable: bool,
+    ) -> Self {
         Self {
             id,
             kind,
@@ -268,7 +272,8 @@ impl DockAnimationState {
 
         if settings.disable_bounce {
             self.is_bouncing = false;
-        } else if self.is_mouse_inside && self.time_since_move_ms > settings.bounce_delay_ms as f64 {
+        } else if self.is_mouse_inside && self.time_since_move_ms > settings.bounce_delay_ms as f64
+        {
             if !self.is_bouncing {
                 self.is_bouncing = true;
                 self.bounce_elapsed_ms = 0.0;
@@ -338,13 +343,11 @@ impl DockAnimationState {
         let mut bounce_scale_factor = 1.0;
         let mut bounce_translate_offset = 0.0;
 
-        if self.bounce_intensity > 0.0
-            && closest_index.is_some()
-            && min_distance < (radius / 2.0)
-        {
+        if self.bounce_intensity > 0.0 && closest_index.is_some() && min_distance < (radius / 2.0) {
             let t = (self.bounce_elapsed_ms % BOUNCE_PERIOD_MS) / BOUNCE_PERIOD_MS;
             let normalized_wave = (t * PI).sin();
-            bounce_scale_factor = 1.0 + (normalized_wave * BOUNCE_SCALE_AMOUNT * self.bounce_intensity);
+            bounce_scale_factor =
+                1.0 + (normalized_wave * BOUNCE_SCALE_AMOUNT * self.bounce_intensity);
             bounce_translate_offset = normalized_wave * BOUNCE_TRANSLATE_Y * self.bounce_intensity;
 
             if is_vertical {

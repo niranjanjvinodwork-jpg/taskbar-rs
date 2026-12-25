@@ -80,6 +80,12 @@ pub struct SystemBackend {
     pub telemetry: Telemetry,
 }
 
+impl Default for SystemBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SystemBackend {
     pub fn new() -> Self {
         let mut backend = Self {
@@ -102,7 +108,9 @@ impl SystemBackend {
                 for line in info.lines() {
                     if line.starts_with("processor") {
                         cores += 1;
-                    } else if line.starts_with("model name") && self.telemetry.cpu_name == "Processor" {
+                    } else if line.starts_with("model name")
+                        && self.telemetry.cpu_name == "Processor"
+                    {
                         if let Some((_, val)) = line.split_once(':') {
                             self.telemetry.cpu_name = val.trim().to_string();
                         }
@@ -152,7 +160,10 @@ impl SystemBackend {
         {
             if let Ok(out) = Command::new("date").arg("+%Y %m %d %u %H %M").output() {
                 let s = String::from_utf8_lossy(&out.stdout);
-                let parts: Vec<u32> = s.split_whitespace().filter_map(|p| p.parse().ok()).collect();
+                let parts: Vec<u32> = s
+                    .split_whitespace()
+                    .filter_map(|p| p.parse().ok())
+                    .collect();
                 if parts.len() == 6 {
                     return LocalDateTime {
                         year: parts[0] as i32,
@@ -199,9 +210,17 @@ impl SystemBackend {
                 let mut avail_kb = 0u64;
                 for line in mem.lines() {
                     if let Some(rest) = line.strip_prefix("MemTotal:") {
-                        total_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                        total_kb = rest
+                            .split_whitespace()
+                            .next()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
                     } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
-                        avail_kb = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                        avail_kb = rest
+                            .split_whitespace()
+                            .next()
+                            .and_then(|s| s.parse().ok())
+                            .unwrap_or(0);
                     }
                 }
                 if total_kb > 0 {
@@ -225,16 +244,20 @@ impl SystemBackend {
                             }
                         }
                         if let Ok(status) = std::fs::read_to_string(base.join("status")) {
-                            self.telemetry.battery_charging = status.trim().eq_ignore_ascii_case("charging")
-                                || status.trim().eq_ignore_ascii_case("full");
+                            self.telemetry.battery_charging =
+                                status.trim().eq_ignore_ascii_case("charging")
+                                    || status.trim().eq_ignore_ascii_case("full");
                         }
                         if let (Ok(full), Ok(design)) = (
                             std::fs::read_to_string(base.join("energy_full")),
                             std::fs::read_to_string(base.join("energy_full_design")),
                         ) {
-                            if let (Ok(f), Ok(d)) = (full.trim().parse::<f32>(), design.trim().parse::<f32>()) {
+                            if let (Ok(f), Ok(d)) =
+                                (full.trim().parse::<f32>(), design.trim().parse::<f32>())
+                            {
                                 if d > 0.0 {
-                                    self.telemetry.battery_health = ((f / d) * 100.0).round().clamp(1.0, 100.0) as u8;
+                                    self.telemetry.battery_health =
+                                        ((f / d) * 100.0).round().clamp(1.0, 100.0) as u8;
                                 }
                             }
                         }
@@ -268,7 +291,8 @@ impl SystemBackend {
                 if sps.BatteryLifePercent <= 100 {
                     self.telemetry.battery_pct = sps.BatteryLifePercent;
                 }
-                self.telemetry.battery_charging = sps.ACLineStatus == 1 || (sps.BatteryFlag & 8) != 0;
+                self.telemetry.battery_charging =
+                    sps.ACLineStatus == 1 || (sps.BatteryFlag & 8) != 0;
             }
 
             let mut ms = MEMORYSTATUSEX {
@@ -282,7 +306,8 @@ impl SystemBackend {
                 self.telemetry.mem_pct = ms.dwMemoryLoad.min(100) as u8;
             }
 
-            let ft_to_u64 = |ft: FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+            let ft_to_u64 =
+                |ft: FILETIME| ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
             let mut idle = FILETIME::default();
             let mut kernel = FILETIME::default();
             let mut user = FILETIME::default();
@@ -314,7 +339,9 @@ impl SystemBackend {
         {
             // Wi-Fi SSID & state
             if let Ok(out) = Command::new("nmcli").args(["radio", "wifi"]).output() {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
+                let s = String::from_utf8_lossy(&out.stdout)
+                    .trim()
+                    .to_ascii_lowercase();
                 if s == "enabled" || s == "disabled" {
                     snap.wifi_on = Some(s == "enabled");
                 }
@@ -350,7 +377,10 @@ impl SystemBackend {
                     snap.bt_on = Some(false);
                 }
             }
-            if let Ok(out) = Command::new("bluetoothctl").args(["devices", "Connected"]).output() {
+            if let Ok(out) = Command::new("bluetoothctl")
+                .args(["devices", "Connected"])
+                .output()
+            {
                 let text = String::from_utf8_lossy(&out.stdout);
                 for line in text.lines() {
                     // Format: "Device AA:BB:CC:DD:EE:FF Device Name"
@@ -371,7 +401,10 @@ impl SystemBackend {
                 if let Some(line) = text.lines().nth(1) {
                     let cols: Vec<&str> = line.split_whitespace().collect();
                     if cols.len() >= 4 {
-                        snap.drives.push(("Root (/)".into(), format!("{} free of {}", cols[3], cols[1])));
+                        snap.drives.push((
+                            "Root (/)".into(),
+                            format!("{} free of {}", cols[3], cols[1]),
+                        ));
                     }
                 }
             }
@@ -456,7 +489,11 @@ impl SystemBackend {
             let pct_str = format!("{}%", pct.min(100));
             std::thread::spawn(move || {
                 let _ = Command::new("wpctl")
-                    .args(["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{:.2}", pct as f32 / 100.0)])
+                    .args([
+                        "set-volume",
+                        "@DEFAULT_AUDIO_SINK@",
+                        &format!("{:.2}", pct as f32 / 100.0),
+                    ])
                     .output();
                 let _ = Command::new("pactl")
                     .args(["set-sink-volume", "@DEFAULT_SINK@", &pct_str])
@@ -500,7 +537,9 @@ impl SystemBackend {
         {
             let pct_str = format!("{}%", pct.clamp(5, 100));
             std::thread::spawn(move || {
-                let _ = Command::new("brightnessctl").args(["set", &pct_str]).output();
+                let _ = Command::new("brightnessctl")
+                    .args(["set", &pct_str])
+                    .output();
             });
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -566,7 +605,9 @@ impl SystemBackend {
         #[cfg(target_os = "linux")]
         {
             std::thread::spawn(|| {
-                let _ = Command::new("nmcli").args(["device", "disconnect", "wlan0"]).output();
+                let _ = Command::new("nmcli")
+                    .args(["device", "disconnect", "wlan0"])
+                    .output();
             });
         }
     }
@@ -726,7 +767,9 @@ impl SystemBackend {
 #[cfg(target_os = "windows")]
 mod win_audio {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-    use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::Media::Audio::{
+        eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
+    };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
     };
@@ -955,7 +998,8 @@ if ($active -and $null -ne $active.CurrentBrightness) {
         {
             let text = String::from_utf8_lossy(&out.stdout);
             let text_lower = text.to_ascii_lowercase();
-            let radio_off = text_lower.contains("software off") || text_lower.contains("hardware off");
+            let radio_off =
+                text_lower.contains("software off") || text_lower.contains("hardware off");
             if radio_off {
                 wifi_on = Some(false);
             }
@@ -1162,7 +1206,8 @@ Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object 
     pub fn read_dark_mode() -> Option<bool> {
         use windows::core::w;
         use windows::Win32::System::Registry::{
-            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ, REG_VALUE_TYPE,
+            RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ,
+            REG_VALUE_TYPE,
         };
         unsafe {
             let mut hkey = Default::default();
@@ -1256,7 +1301,15 @@ pub fn configure_windows_panel(hwnd_raw: isize, width_px: i32, height_px: i32, r
             let margin = 12;
             let x = (work.right - width_px - margin).max(work.left);
             let y = (work.bottom - height_px - margin).max(work.top);
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, width_px, height_px, SWP_SHOWWINDOW);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                width_px,
+                height_px,
+                SWP_SHOWWINDOW,
+            );
             let _ = SetForegroundWindow(hwnd);
         }
 

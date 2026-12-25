@@ -96,8 +96,7 @@ impl CachedDib {
                 ..Default::default()
             };
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let Ok(dib) = CreateDIBSection(hdc_mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0)
-            else {
+            let Ok(dib) = CreateDIBSection(hdc_mem, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else {
                 let _ = DeleteDC(hdc_mem);
                 return false;
             };
@@ -120,7 +119,10 @@ impl CachedDib {
     fn release(&mut self) {
         unsafe {
             if self.hdc != 0 && self.old_obj != 0 {
-                let _ = SelectObject(HDC(self.hdc as *mut c_void), HGDIOBJ(self.old_obj as *mut c_void));
+                let _ = SelectObject(
+                    HDC(self.hdc as *mut c_void),
+                    HGDIOBJ(self.old_obj as *mut c_void),
+                );
             }
             if self.dib != 0 {
                 let _ = DeleteObject(HBITMAP(self.dib as *mut c_void));
@@ -419,7 +421,11 @@ impl PanelHost {
         let pw = (PANEL_W * self.scale).round().max(1.0) as u32;
         let ph = (PANEL_H_CONTROLS * self.scale).round().max(1.0) as u32;
 
-        if self.dirty_content || self.pixmap.is_none() || self.dib.width != pw || self.dib.height != ph {
+        if self.dirty_content
+            || self.pixmap.is_none()
+            || self.dib.width != pw
+            || self.dib.height != ph
+        {
             let need_new = self
                 .pixmap
                 .as_ref()

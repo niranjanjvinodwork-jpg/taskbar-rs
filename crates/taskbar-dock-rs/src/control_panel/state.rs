@@ -408,7 +408,10 @@ impl AppState {
             self.view_changed_at = Instant::now();
             self.hovered = HoverId::None;
             // Trigger fresh sync whenever entering Wi-Fi, Bluetooth, Devices, or Display
-            if matches!(next, View::Wifi | View::Bluetooth | View::Devices | View::Display) {
+            if matches!(
+                next,
+                View::Wifi | View::Bluetooth | View::Devices | View::Display
+            ) {
                 self.trigger_background_sync();
             }
         }
@@ -447,7 +450,8 @@ impl AppState {
 
     pub fn toggle_wifi(&mut self) {
         self.wifi_on = !self.wifi_on;
-        self.anim_wifi.set_target(if self.wifi_on { 1.0 } else { 0.0 });
+        self.anim_wifi
+            .set_target(if self.wifi_on { 1.0 } else { 0.0 });
         if self.wifi_on && self.airplane {
             self.airplane = false;
             self.anim_quick[3].set_target(0.0);
@@ -578,12 +582,15 @@ impl AppState {
 
     pub fn toggle_mute(&mut self) {
         self.muted = !self.muted;
-        self.anim_mute.set_target(if self.muted { 1.0 } else { 0.0 });
+        self.anim_mute
+            .set_target(if self.muted { 1.0 } else { 0.0 });
         SystemBackend::set_muted(self.muted);
     }
 
     pub fn sync_audio_if_due(&mut self, now: Instant) -> bool {
-        if self.dragging_volume || now.duration_since(self.last_audio_sync) < Duration::from_millis(150) {
+        if self.dragging_volume
+            || now.duration_since(self.last_audio_sync) < Duration::from_millis(150)
+        {
             return false;
         }
         self.last_audio_sync = now;
@@ -678,11 +685,17 @@ impl AppState {
 fn config_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("control-panel-rs").join("config.txt"))
+        std::env::var_os("APPDATA")
+            .map(|p| PathBuf::from(p).join("control-panel-rs").join("config.txt"))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config").join("control-panel-rs").join("config.txt"))
+        std::env::var_os("HOME").map(|p| {
+            PathBuf::from(p)
+                .join(".config")
+                .join("control-panel-rs")
+                .join("config.txt")
+        })
     }
 }
 
@@ -694,9 +707,11 @@ fn load_config() -> (Skin, GlassTheme, Vec<usize>) {
         if let Ok(content) = std::fs::read_to_string(path) {
             for line in content.lines() {
                 if let Some(v) = line.strip_prefix("skin=") {
-                    skin = Skin::from_str(v);
+                    let Ok(parsed) = v.parse();
+                    skin = parsed;
                 } else if let Some(v) = line.strip_prefix("theme=") {
-                    theme = GlassTheme::from_str(v);
+                    let Ok(parsed) = v.parse();
+                    theme = parsed;
                 } else if let Some(v) = line.strip_prefix("quick_slots=") {
                     let parsed: Vec<usize> = v
                         .split(',')
