@@ -257,7 +257,9 @@ impl Renderer {
         let (top, mid, bot, glow_color, glow2) = state.theme.backdrop_colors();
 
         let mut pb = PathBuilder::new();
-        pb.push_rect(Rect::from_xywh(0.0, 0.0, w, h).unwrap());
+        if let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) {
+            pb.push_rect(rect);
+        }
         if let Some(path) = pb.finish() {
             if let Some(shader) = LinearGradient::new(
                 Point::from_xy(0.0, 0.0),
@@ -325,7 +327,9 @@ impl Renderer {
 
         if dim < 0.99 {
             let mut pb = PathBuilder::new();
-            pb.push_rect(Rect::from_xywh(0.0, 0.0, w, h).unwrap());
+            if let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) {
+                pb.push_rect(rect);
+            }
             if let Some(path) = pb.finish() {
                 let mut p = Paint::default();
                 p.set_color(rgba(0, 0, 0, (1.0 - dim).clamp(0.0, 0.45)));
@@ -5041,16 +5045,14 @@ impl Renderer {
 
     fn get_glyph(&mut self, ch: char, size_px: u16, bold: bool) -> &(Metrics, Vec<u8>) {
         let key = (ch, size_px, bold);
-        if !self.glyph_cache.contains_key(&key) {
-            let font = if bold {
-                &self.font_bold
-            } else {
-                &self.font_regular
-            };
-            let (m, b) = font.rasterize(ch, size_px as f32);
-            self.glyph_cache.insert(key, (m, b));
-        }
-        self.glyph_cache.get(&key).unwrap()
+        let font = if bold {
+            &self.font_bold
+        } else {
+            &self.font_regular
+        };
+        self.glyph_cache
+            .entry(key)
+            .or_insert_with(|| font.rasterize(ch, size_px as f32))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -926,11 +926,15 @@ fn capture_window_preview(hwnd: HWND, max_w: i32, max_h: i32) -> Option<IconBitm
                     let _ = StretchBlt(
                         hdc_dst, 0, 0, dst_w, dst_h, hdc_src, 0, 0, src_w, src_h, SRCCOPY,
                     );
-                    let raw = std::slice::from_raw_parts(
-                        bits as *const u32,
-                        (dst_w as usize) * (dst_h as usize),
-                    );
-                    let mut pixels = raw.to_vec();
+                    let pixel_count = (dst_w > 0 && dst_h > 0)
+                        .then(|| (dst_w as usize).checked_mul(dst_h as usize))
+                        .flatten()
+                        .unwrap_or(0);
+                    let mut pixels = if pixel_count > 0 {
+                        std::slice::from_raw_parts(bits as *const u32, pixel_count).to_vec()
+                    } else {
+                        Vec::new()
+                    };
                     let _ = SelectObject(hdc_dst, old_dst);
                     let _ = DeleteObject(dib_hbm);
                     let non_black = pixels.iter().any(|&p| (p & 0x00FF_FFFF) != 0);
@@ -2198,13 +2202,14 @@ fn render_and_present(state: &mut AppState) {
     };
 
     // 5. Reuse persistent 32-bit DIBSection + cached fonts, fix alpha only on text rects, and present.
-    if !state.dib.ensure_size(w, h) || state.dib.bits == 0 {
+    if w <= 0 || h <= 0 || !state.dib.ensure_size(w, h) || state.dib.bits == 0 {
         return;
     }
     unsafe {
         let hdc_mem = HDC(state.dib.hdc as *mut c_void);
         let dst = std::slice::from_raw_parts_mut(state.dib.bits as *mut u32, (w * h) as usize);
-        dst.copy_from_slice(&state.canvas.pixels);
+        let copy_len = dst.len().min(state.canvas.pixels.len());
+        dst[..copy_len].copy_from_slice(&state.canvas.pixels[..copy_len]);
 
         // Live Windows 11 time & date in Notification Center pill.
         let st = GetLocalTime();
