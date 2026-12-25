@@ -303,10 +303,12 @@ impl SystemBackend {
 
     /// Collect all live Wi-Fi, Bluetooth, Drives, Brightness, Audio, and Time data on a background thread.
     pub fn collect_live_snapshot() -> LiveSnapshot {
-        let mut snap = LiveSnapshot::default();
-        snap.local_time = Some(Self::read_local_time());
-        snap.audio = Self::read_audio();
-        snap.brightness = Self::read_brightness();
+        let mut snap = LiveSnapshot {
+            local_time: Some(Self::read_local_time()),
+            audio: Self::read_audio(),
+            brightness: Self::read_brightness(),
+            ..Default::default()
+        };
 
         #[cfg(target_os = "linux")]
         {

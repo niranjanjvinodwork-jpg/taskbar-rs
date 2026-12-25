@@ -222,7 +222,15 @@ impl Canvas {
 
     /// Draw an exact native Windows 11 `IconBitmap` with smooth bilinear filtering.
     pub fn blit_icon_bilinear(&mut self, icon: &IconBitmap, dst_x: f32, dst_y: f32, dst_w: f32, dst_h: f32) {
-        if icon.width == 0 || icon.height == 0 || dst_w <= 0.0 || dst_h <= 0.0 {
+        let Some(needed) = icon.width.checked_mul(icon.height) else {
+            return;
+        };
+        if icon.width == 0
+            || icon.height == 0
+            || dst_w <= 0.0
+            || dst_h <= 0.0
+            || icon.pixels.len() < needed as usize
+        {
             return;
         }
         let sw = icon.width as i32;
@@ -364,6 +372,46 @@ impl Canvas {
         self.draw_rounded_rect(gcx - hr, gcy - hr, hr * 2.0, hr * 2.0, hr, (10, 146, 240, 255));
     }
 
+    /// Draw a crisp dual-pane LiteFiles vector icon (modern dark-slate tile with cyan folder tab & split panes).
+    pub fn draw_litefiles_icon(&mut self, x: f32, y: f32, size: f32) {
+        let r = (size * 0.20).max(3.0);
+        // Outer rounded dark-blue/slate shell with subtle cyan rim.
+        self.draw_rounded_rect(x, y, size, size, r, (56, 189, 248, 255));
+        let inset = (size * 0.055).max(1.2);
+        self.draw_rounded_rect(
+            x + inset,
+            y + inset,
+            size - inset * 2.0,
+            size - inset * 2.0,
+            (r - inset * 0.5).max(2.0),
+            (18, 27, 46, 255),
+        );
+        // Folder tab header bar at top-left.
+        self.draw_rounded_rect(
+            x + size * 0.16,
+            y + size * 0.17,
+            size * 0.34,
+            size * 0.14,
+            (size * 0.045).max(1.2),
+            (56, 189, 248, 255),
+        );
+        // Left & right dual-pane file panels (representing LiteFiles dual-pane UI).
+        let pane_y = y + size * 0.34;
+        let pane_h = size * 0.48;
+        let pane_w = size * 0.31;
+        let pr = (size * 0.06).max(1.5);
+        self.draw_rounded_rect(x + size * 0.16, pane_y, pane_w, pane_h, pr, (14, 165, 233, 215));
+        self.draw_rounded_rect(x + size * 0.53, pane_y, pane_w, pane_h, pr, (34, 211, 238, 175));
+        // Subtle crisp file-row bars inside each pane.
+        let bar_h = (size * 0.055).max(1.2);
+        let bar_col = (240, 249, 255, 235);
+        for row in 0..3 {
+            let ry = pane_y + size * (0.10 + row as f32 * 0.125);
+            self.draw_rounded_rect(x + size * 0.21, ry, size * 0.21, bar_h, 1.0, bar_col);
+            self.draw_rounded_rect(x + size * 0.58, ry, size * 0.21, bar_h, 1.0, bar_col);
+        }
+    }
+
     /// Draw a minimal anti-aliased Wi-Fi icon for the Control Center pill.
     pub fn draw_wifi_icon(&mut self, cx: f32, cy: f32, size: f32, rgba: (u8, u8, u8, u8)) {
         // Bottom dot
@@ -459,6 +507,27 @@ mod tests {
         let alpha = (center >> 24) & 0xFF;
         assert!(alpha > 150, "center pixel should be translucent-opaque glass");
         // Corner far outside pill should stay fully transparent (click-through).
+        assert_eq!(c.pixels[0], 0);
+    }
+
+    #[test]
+    fn litefiles_icon_renders_non_transparent_pixels() {
+        let mut c = Canvas::new(64, 64);
+        c.draw_litefiles_icon(8.0, 8.0, 48.0);
+        let center = c.pixels[32 * 64 + 32];
+        assert!(((center >> 24) & 0xFF) > 0, "litefiles icon center should be painted");
+        assert_eq!(c.pixels[0], 0, "corner outside icon should remain transparent");
+    }
+
+    #[test]
+    fn blit_icon_bilinear_ignores_truncated_buffers() {
+        let mut c = Canvas::new(32, 32);
+        let bad = IconBitmap {
+            width: 16,
+            height: 16,
+            pixels: vec![0xFFFF_FFFF; 4], // deliberately truncated
+        };
+        c.blit_icon_bilinear(&bad, 0.0, 0.0, 16.0, 16.0);
         assert_eq!(c.pixels[0], 0);
     }
 }
