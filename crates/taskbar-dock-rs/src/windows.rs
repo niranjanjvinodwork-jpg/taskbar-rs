@@ -297,6 +297,7 @@ struct AppState {
     preview_cache: Option<(isize, std::time::Instant, IconBitmap)>,
     last_cursor: (i32, i32),
     last_minute: u16,
+    battery_cache: (u8, bool, Option<std::time::Instant>),
     force_redraw: bool,
     auto_hide: bool,
     dock_revealed: bool,
@@ -600,19 +601,23 @@ fn toggle_system_tray_overflow(anchor_screen_x: i32, anchor_screen_y: i32) {
         ];
         for class in classes {
             if let Ok(ov) = FindWindowW(class, PCWSTR::null()) {
-                if IsWindowVisible(ov).as_bool() {
+                let mut r = RECT::default();
+                let has_rect = GetWindowRect(ov, &mut r).is_ok();
+                let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+                let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+                let on_screen =
+                    has_rect && r.bottom > 0 && r.top < sh && r.right > 0 && r.left < sw;
+                if IsWindowVisible(ov).as_bool() && on_screen {
                     let _ = ShowWindow(ov, SW_HIDE);
                     return;
                 }
-                let mut r = RECT::default();
-                let (ow, oh) = if GetWindowRect(ov, &mut r).is_ok() && r.right > r.left {
-                    (r.right - r.left, r.bottom - r.top)
+                let (ow, oh) = if has_rect && r.right > r.left && r.bottom > r.top {
+                    ((r.right - r.left).max(100), (r.bottom - r.top).max(60))
                 } else {
                     (220, 140)
                 };
-                let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
                 let x = (anchor_screen_x - ow / 2).clamp(8, (sw - ow - 8).max(8));
-                let y = (anchor_screen_y - oh - 10).max(8);
+                let y = (anchor_screen_y - oh - 10).clamp(8, (sh - oh - 8).max(8));
                 let _ = SetWindowPos(ov, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
                 let _ = ShowWindow(ov, SW_SHOW);
                 let _ = SetForegroundWindow(ov);
@@ -2038,15 +2043,24 @@ fn render_and_present(state: &mut AppState) {
         .canvas
         .draw_chevron_up_icon(ov_base_x + ov_w * 0.5, ov_cy, 18.0, white);
 
-    // Draw Control Center glyphs (Wi-Fi + Volume + Battery).
-    let mut power = SYSTEM_POWER_STATUS::default();
-    let _ = unsafe { GetSystemPowerStatus(&mut power) };
-    let bat_pct = if power.BatteryLifePercent <= 100 {
-        power.BatteryLifePercent
-    } else {
-        100
-    };
-    let charging = power.ACLineStatus == 1;
+    // Draw Control Center glyphs (Wi-Fi + Volume + Battery; cached 5s to save syscalls during 60 FPS hover).
+    let needs_battery_poll = state
+        .battery_cache
+        .2
+        .map(|t| t.elapsed() >= std::time::Duration::from_secs(5))
+        .unwrap_or(true);
+    if needs_battery_poll {
+        let mut power = SYSTEM_POWER_STATUS::default();
+        let _ = unsafe { GetSystemPowerStatus(&mut power) };
+        let pct = if power.BatteryLifePercent <= 100 {
+            power.BatteryLifePercent
+        } else {
+            100
+        };
+        let is_charging = power.ACLineStatus == 1;
+        state.battery_cache = (pct, is_charging, Some(std::time::Instant::now()));
+    }
+    let (bat_pct, charging, _) = state.battery_cache;
     let cc_lift = (cc_scale - 1.0) * 10.0;
     let cc_cy = pill_top + PILL_HEIGHT * 0.5 - cc_lift;
     state
@@ -2385,16 +2399,121 @@ fn handle_click(state: &mut AppState, x: f32, y: f32, middle: bool) {
     }
 }
 
+fn show_app_context_menu(
+    hwnd: HWND,
+    anchor_x: i32,
+    anchor_y: i32,
+    label: &str,
+    action: &EntryAction,
+) {
+    const CMD_PRIMARY: usize = 6001;
+    const CMD_CLOSE: usize = 6002;
+    const CMD_DOCK_MENU: usize = 6003;
+
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+        match action {
+            EntryAction::Window { hwnd: raw } => {
+                let target = HWND(*raw as *mut c_void);
+                let fg = GetForegroundWindow();
+                let is_fg = target == fg && !IsIconic(target).as_bool();
+                let primary_text = if is_fg {
+                    format!("Minimize {label}")
+                } else {
+                    format!("Focus / Restore {label}")
+                };
+                let wprimary = wide_null(&primary_text);
+                let _ = AppendMenuW(menu, MF_STRING, CMD_PRIMARY, PCWSTR(wprimary.as_ptr()));
+                let _ = AppendMenuW(menu, MF_STRING, CMD_CLOSE, w!("Close Window"));
+            }
+            EntryAction::Shortcut { .. } => {
+                let open_text = format!("Open {label}");
+                let wopen = wide_null(&open_text);
+                let _ = AppendMenuW(menu, MF_STRING, CMD_PRIMARY, PCWSTR(wopen.as_ptr()));
+            }
+            EntryAction::StartMenu => {
+                let _ = AppendMenuW(menu, MF_STRING, CMD_PRIMARY, w!("Open Start Menu"));
+            }
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_SHOW_TRAY_OVERFLOW,
+            w!("Show Hidden Tray Icons (^)"),
+        );
+        let _ = AppendMenuW(menu, MF_STRING, CMD_DOCK_MENU, w!("Taskbar RS Options…"));
+
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+            anchor_x,
+            anchor_y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+
+        match cmd.0 as usize {
+            CMD_PRIMARY => match action {
+                EntryAction::Window { hwnd: raw } => {
+                    let target = HWND(*raw as *mut c_void);
+                    let fg = GetForegroundWindow();
+                    if IsWindow(target).as_bool() {
+                        if target == fg && !IsIconic(target).as_bool() {
+                            let _ = ShowWindow(target, SW_MINIMIZE);
+                        } else {
+                            let _ = ShowWindow(target, SW_RESTORE);
+                            let _ = SetForegroundWindow(target);
+                        }
+                    }
+                }
+                EntryAction::Shortcut { path } => {
+                    let wpath = wide_null(path);
+                    let _ = ShellExecuteW(
+                        None,
+                        w!("open"),
+                        PCWSTR(wpath.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_RESTORE,
+                    );
+                }
+                EntryAction::StartMenu => send_win_key_combo(None),
+            },
+            CMD_CLOSE => {
+                if let EntryAction::Window { hwnd: raw } = action {
+                    let target = HWND(*raw as *mut c_void);
+                    if IsWindow(target).as_bool() {
+                        let _ = PostMessageW(target, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            MENU_SHOW_TRAY_OVERFLOW => {
+                toggle_system_tray_overflow(anchor_x, anchor_y);
+            }
+            CMD_DOCK_MENU => {
+                show_context_menu(hwnd);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn show_tray_apps_menu(hwnd: HWND, anchor_x: i32, anchor_y: i32) {
     // Snapshot entries without holding the STATE mutex while TrackPopupMenu runs.
-    let items: Vec<(String, EntryAction)> = STATE
+    let items: Vec<(String, EntryAction, bool)> = STATE
         .get()
         .and_then(|m| m.try_lock().ok())
         .map(|s| {
             s.entries
                 .iter()
                 .filter(|e| !matches!(e.action, EntryAction::StartMenu))
-                .map(|e| (e.label.clone(), e.action.clone()))
+                .map(|e| (e.label.clone(), e.action.clone(), e.is_active))
                 .collect()
         })
         .unwrap_or_default();
@@ -2413,9 +2532,10 @@ fn show_tray_apps_menu(hwnd: HWND, anchor_x: i32, anchor_y: i32) {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         }
         const APP_BASE_ID: usize = 5000;
-        for (idx, (label, action)) in items.iter().enumerate() {
-            let prefix = match action {
-                EntryAction::Window { .. } => "● ",
+        for (idx, (label, action, is_active)) in items.iter().enumerate() {
+            let prefix = match (action, *is_active) {
+                (EntryAction::Window { .. }, true) => "★ ",
+                (EntryAction::Window { .. }, false) => "● ",
                 _ => "  ",
             };
             let display = format!("{prefix}{label}");
@@ -2439,7 +2559,7 @@ fn show_tray_apps_menu(hwnd: HWND, anchor_x: i32, anchor_y: i32) {
             toggle_system_tray_overflow(anchor_x, anchor_y);
         } else if id >= APP_BASE_ID {
             let idx = id - APP_BASE_ID;
-            if let Some((_, action)) = items.get(idx) {
+            if let Some((_, action, _)) = items.get(idx) {
                 match action {
                     EntryAction::Window { hwnd: raw } => {
                         let target = HWND(*raw as *mut c_void);
@@ -2649,19 +2769,34 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         WM_RBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            let tray_menu_anchor: Option<(i32, i32)> = STATE
-                .get()
-                .and_then(|m| m.try_lock().ok())
-                .and_then(|state| {
+            let mut tray_menu_anchor: Option<(i32, i32)> = None;
+            let mut app_menu: Option<(i32, i32, String, EntryAction)> = None;
+            if let Some(m) = STATE.get() {
+                if let Ok(state) = m.try_lock() {
                     let (ox, oy, ow, oh) = state.overflow_rect;
                     if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
-                        Some(((ox + ow * 0.5) as i32, state.screen_h - OVERLAY_HEIGHT + oy as i32))
-                    } else {
-                        None
+                        tray_menu_anchor = Some((
+                            (ox + ow * 0.5) as i32,
+                            state.screen_h - OVERLAY_HEIGHT + oy as i32,
+                        ));
+                    } else if let Some(entry) = state.entries.iter().find(|e| {
+                        let (rx, ry, rw, rh) = e.hit_rect;
+                        rw > 0.0 && x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                    }) {
+                        let (rx, ry, rw, _) = entry.hit_rect;
+                        app_menu = Some((
+                            (rx + rw * 0.5) as i32,
+                            state.screen_h - OVERLAY_HEIGHT + ry as i32,
+                            entry.label.clone(),
+                            entry.action.clone(),
+                        ));
                     }
-                });
+                }
+            }
             if let Some((ax, ay)) = tray_menu_anchor {
                 show_tray_apps_menu(hwnd, ax, ay);
+            } else if let Some((ax, ay, label, action)) = app_menu {
+                show_app_context_menu(hwnd, ax, ay, &label, &action);
             } else {
                 show_context_menu(hwnd);
             }
@@ -2801,6 +2936,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         preview_cache: None,
         last_cursor: (-1, -1),
         last_minute: 99,
+        battery_cache: (100, false, None),
         force_redraw: true,
         auto_hide: true,
         dock_revealed: true,

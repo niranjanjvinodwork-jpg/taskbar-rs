@@ -7,3 +7,6 @@ description = "Pure Rust port of Windhawk Taskbar Dock Animation Plus math, boun
 
 [dependencies]
 serde = { workspace = true }
+
+[lints]
+workspace = true

@@ -694,9 +694,11 @@ pub fn draw_battery_cell(
                 SpreadMode::Pad,
                 Transform::identity(),
             ) {
-                let mut p = Paint::default();
-                p.shader = shader;
-                p.anti_alias = true;
+                let p = Paint {
+                    shader,
+                    anti_alias: true,
+                    ..Paint::default()
+                };
                 pixmap.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
             }
         }

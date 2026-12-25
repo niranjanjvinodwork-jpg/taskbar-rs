@@ -270,8 +270,10 @@ impl Renderer {
                 SpreadMode::Pad,
                 Transform::identity(),
             ) {
-                let mut p = Paint::default();
-                p.shader = shader;
+                let p = Paint {
+                    shader,
+                    ..Paint::default()
+                };
                 pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
             }
         }
@@ -291,8 +293,10 @@ impl Renderer {
                 SpreadMode::Pad,
                 Transform::identity(),
             ) {
-                let mut p = Paint::default();
-                p.shader = shader;
+                let p = Paint {
+                    shader,
+                    ..Paint::default()
+                };
                 pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
             }
         }
@@ -311,8 +315,10 @@ impl Renderer {
                 SpreadMode::Pad,
                 Transform::identity(),
             ) {
-                let mut p = Paint::default();
-                p.shader = shader;
+                let p = Paint {
+                    shader,
+                    ..Paint::default()
+                };
                 pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
             }
         }
@@ -372,9 +378,11 @@ impl Renderer {
                 SpreadMode::Pad,
                 Transform::identity(),
             ) {
-                let mut p = Paint::default();
-                p.shader = shader;
-                p.anti_alias = true;
+                let p = Paint {
+                    shader,
+                    anti_alias: true,
+                    ..Paint::default()
+                };
                 pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
             }
 
@@ -396,9 +404,11 @@ impl Renderer {
                         SpreadMode::Pad,
                         Transform::identity(),
                     ) {
-                        let mut p = Paint::default();
-                        p.shader = sheen;
-                        p.anti_alias = true;
+                        let p = Paint {
+                            shader: sheen,
+                            anti_alias: true,
+                            ..Paint::default()
+                        };
                         pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
                     }
                 }
@@ -4653,9 +4663,11 @@ impl Renderer {
                     SpreadMode::Pad,
                     Transform::identity(),
                 ) {
-                    let mut p = Paint::default();
-                    p.shader = shader;
-                    p.anti_alias = true;
+                    let p = Paint {
+                        shader,
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
                     pixmap.fill_path(
                         &path,
                         &p,
