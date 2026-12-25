@@ -71,6 +71,8 @@ const MENU_TOGGLE_TASKBAR: usize = 101;
 const MENU_TOGGLE_UNIFIED: usize = 102;
 const MENU_TOGGLE_STARTUP: usize = 105;
 const MENU_TOGGLE_AUTOHIDE: usize = 106;
+const MENU_SHOW_TRAY_OVERFLOW: usize = 107;
+const MENU_RESTORE_WALLPAPER: usize = 108;
 const MENU_REFRESH: usize = 103;
 const MENU_EXIT: usize = 104;
 
@@ -278,6 +280,7 @@ struct AppState {
     apps_anim: DockAnimationState,
     tray_anim: DockAnimationState,
     apps_pill_rect: (f32, f32, f32, f32),
+    overflow_rect: (f32, f32, f32, f32),
     cc_rect: (f32, f32, f32, f32),
     nc_rect: (f32, f32, f32, f32),
     canvas: Canvas,
@@ -343,6 +346,7 @@ fn send_win_key_combo(key: Option<VIRTUAL_KEY>) {
 
 static ORIGINAL_TASKBAR_STATE: OnceLock<usize> = OnceLock::new();
 static ORIGINAL_WORK_AREA: OnceLock<(i32, i32, i32, i32)> = OnceLock::new();
+static ORIGINAL_TASKBAR_RECT: OnceLock<(i32, i32, i32, i32)> = OnceLock::new();
 
 fn set_taskbar_autohide_state(state: usize) {
     use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_SETSTATE, APPBARDATA};
@@ -372,6 +376,25 @@ fn save_original_taskbar_state() {
         } else {
             0
         }
+    });
+}
+
+fn save_original_taskbar_rect() {
+    let _ = ORIGINAL_TASKBAR_RECT.get_or_init(|| unsafe {
+        let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
+        let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+        if let Ok(hwnd) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) {
+            let mut r = RECT::default();
+            if GetWindowRect(hwnd, &mut r).is_ok()
+                && r.right > r.left
+                && r.bottom > r.top
+                && r.top < sh
+                && r.bottom > 0
+            {
+                return (r.left, r.top, r.right - r.left, r.bottom - r.top);
+            }
+        }
+        (0, (sh - 48).max(0), sw, 48)
     });
 }
 
@@ -426,6 +449,63 @@ fn expand_work_area_to_full_screen() {
     }
 }
 
+/// Wait briefly at login/startup so Explorer finishes initializing `Progman` (desktop wallpaper)
+/// and `Shell_TrayWnd` before Taskbar RS hides the native taskbar.
+fn wait_for_shell_ready() {
+    for _ in 0..20 {
+        unsafe {
+            let progman = FindWindowW(w!("Progman"), PCWSTR::null());
+            let tray = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null());
+            if progman.is_ok() && tray.is_ok() {
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
+/// Ensure Windows 11's desktop host (`Progman` / wallpaper) stays visible and isn't stuck hidden.
+fn ensure_desktop_wallpaper_visible() {
+    unsafe {
+        if let Ok(progman) = FindWindowW(w!("Progman"), PCWSTR::null()) {
+            if !IsWindowVisible(progman).as_bool() {
+                let _ = ShowWindow(progman, SW_SHOW);
+            }
+        }
+    }
+}
+
+/// Read the current Windows wallpaper path and re-apply it so a blanked/black home screen
+/// immediately reloads its wallpaper and desktop surface.
+fn refresh_desktop_wallpaper() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_GETDESKWALLPAPER,
+        SPI_SETDESKWALLPAPER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    ensure_desktop_wallpaper_visible();
+    unsafe {
+        let mut buf = [0u16; 1024];
+        let got = SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok();
+        if got {
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            if len > 0 {
+                let _ = SystemParametersInfoW(
+                    SPI_SETDESKWALLPAPER,
+                    0,
+                    Some(buf.as_ptr() as *mut c_void),
+                    SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+                );
+            }
+        }
+    }
+}
+
 fn move_native_taskbar_offscreen(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_BOTTOM, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOSIZE,
@@ -445,8 +525,33 @@ fn move_native_taskbar_offscreen(hwnd: HWND) {
     }
 }
 
+fn restore_native_taskbar_rect(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
+    let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
+    let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(800);
+    let (x, y, w, h) = ORIGINAL_TASKBAR_RECT
+        .get()
+        .copied()
+        .unwrap_or((0, (sh - 48).max(0), sw, 48));
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+}
+
 fn set_native_taskbar_visible(visible: bool) {
     save_original_taskbar_state();
+    save_original_taskbar_rect();
     save_original_work_area();
     if !visible {
         // ABS_AUTOHIDE (1) tells Windows NOT to reserve the bottom 48px AppBar strip,
@@ -457,7 +562,11 @@ fn set_native_taskbar_visible(visible: bool) {
         for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
             if let Ok(hwnd) = FindWindowW(class, PCWSTR::null()) {
                 if visible {
-                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    if class == w!("Shell_TrayWnd") {
+                        restore_native_taskbar_rect(hwnd);
+                    } else {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                    }
                 } else {
                     move_native_taskbar_offscreen(hwnd);
                 }
@@ -469,11 +578,60 @@ fn set_native_taskbar_visible(visible: bool) {
             set_taskbar_autohide_state(orig);
         }
         if let Some(&(l, t, r, b)) = ORIGINAL_WORK_AREA.get() {
-            set_work_area(l, t, r, b);
+            if r > l && b > t {
+                set_work_area(l, t, r, b);
+            }
         }
+        ensure_desktop_wallpaper_visible();
     } else {
         expand_work_area_to_full_screen();
+        ensure_desktop_wallpaper_visible();
     }
+}
+
+/// Toggle the Windows 11 System Tray Overflow (`^` hidden icons popup) right above the tray pill.
+/// Falls back to `Win+B` if the overflow window hasn't been created by Explorer yet.
+fn toggle_system_tray_overflow(anchor_screen_x: i32, anchor_screen_y: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOSIZE, SWP_SHOWWINDOW,
+    };
+    unsafe {
+        let classes = [
+            w!("TopLevelWindowForOverflowXamlIsland"),
+            w!("NotifyIconOverflowWindow"),
+        ];
+        for class in classes {
+            if let Ok(ov) = FindWindowW(class, PCWSTR::null()) {
+                if IsWindowVisible(ov).as_bool() {
+                    let _ = ShowWindow(ov, SW_HIDE);
+                    return;
+                }
+                let mut r = RECT::default();
+                let (ow, oh) = if GetWindowRect(ov, &mut r).is_ok() && r.right > r.left {
+                    (r.right - r.left, r.bottom - r.top)
+                } else {
+                    (220, 140)
+                };
+                let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
+                let x = (anchor_screen_x - ow / 2).clamp(8, (sw - ow - 8).max(8));
+                let y = (anchor_screen_y - oh - 10).max(8);
+                let _ = SetWindowPos(
+                    ov,
+                    HWND_TOPMOST,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                let _ = ShowWindow(ov, SW_SHOW);
+                let _ = SetForegroundWindow(ov);
+                return;
+            }
+        }
+    }
+    // Fallback: ask Windows to focus the notification area (`Win + B`).
+    send_win_key_combo(Some(VIRTUAL_KEY(0x42)));
 }
 
 /// Fast guard: if Explorer ever tries to re-show the Windows 11 taskbar while Taskbar RS
@@ -1660,7 +1818,8 @@ fn render_and_present(state: &mut AppState) {
         state.preview_cache = None;
     }
 
-    // 4. Bottom-right Control Center & Notification Center Pill.
+    // 4. Bottom-right System Tray Overflow (^), Control Center & Notification Center Pill.
+    let ov_w = 34.0f32;
     let cc_w = 116.0f32;
     let nc_w = 180.0f32;
     let tray_gap = if state.settings.tray_pill.unified_pill {
@@ -1671,16 +1830,20 @@ fn render_and_present(state: &mut AppState) {
     let right_margin = 12.0f32;
     let nc_base_x = w as f32 - right_margin - nc_w - 8.0;
     let cc_base_x = nc_base_x - tray_gap - cc_w;
-    let tray_base_x = cc_base_x - 8.0;
+    let ov_base_x = cc_base_x - tray_gap - ov_w;
+    let tray_base_x = ov_base_x - 8.0;
     let tray_base_w = (nc_base_x + nc_w + 8.0) - tray_base_x;
 
-    if state.tray_anim.items.len() == 2 {
-        state.tray_anim.items[0].original_anchor = (cc_base_x + cc_w * 0.5) as f64;
-        state.tray_anim.items[0].size = cc_w as f64;
-        state.tray_anim.items[1].original_anchor = (nc_base_x + nc_w * 0.5) as f64;
-        state.tray_anim.items[1].size = nc_w as f64;
+    if state.tray_anim.items.len() == 3 {
+        state.tray_anim.items[0].original_anchor = (ov_base_x + ov_w * 0.5) as f64;
+        state.tray_anim.items[0].size = ov_w as f64;
+        state.tray_anim.items[1].original_anchor = (cc_base_x + cc_w * 0.5) as f64;
+        state.tray_anim.items[1].size = cc_w as f64;
+        state.tray_anim.items[2].original_anchor = (nc_base_x + nc_w * 0.5) as f64;
+        state.tray_anim.items[2].size = nc_w as f64;
     } else {
         state.tray_anim.items = vec![
+            TaskbarItem::new(9000, ButtonKind::ControlCenter, (ov_base_x + ov_w * 0.5) as f64, ov_w as f64, true),
             TaskbarItem::new(9001, ButtonKind::ControlCenter, (cc_base_x + cc_w * 0.5) as f64, cc_w as f64, true),
             TaskbarItem::new(9002, ButtonKind::NotificationCenter, (nc_base_x + nc_w * 0.5) as f64, nc_w as f64, true),
         ];
@@ -1697,9 +1860,11 @@ fn render_and_present(state: &mut AppState) {
     state.tray_anim.tick(&state.settings, 16.6, true);
 
     let tray_expand = state.tray_anim.last_total_expansion as f32;
-    let cc_scale = state.tray_anim.items[0].transform.wave_scale as f32;
-    let nc_scale = state.tray_anim.items[1].transform.wave_scale as f32;
+    let ov_scale = state.tray_anim.items[0].transform.wave_scale as f32;
+    let cc_scale = state.tray_anim.items[1].transform.wave_scale as f32;
+    let nc_scale = state.tray_anim.items[2].transform.wave_scale as f32;
 
+    state.overflow_rect = (ov_base_x, pill_top, ov_w, PILL_HEIGHT);
     state.cc_rect = (cc_base_x, pill_top, cc_w, PILL_HEIGHT);
     state.nc_rect = (nc_base_x, pill_top, nc_w, PILL_HEIGHT);
 
@@ -1728,18 +1893,23 @@ fn render_and_present(state: &mut AppState) {
             tray_fill,
             tray_border,
         );
-        // Subtle vertical divider between Control Center & Notification Center.
+        // Subtle vertical dividers between Overflow (^), Control Center & Notification Center.
+        state
+            .canvas
+            .draw_rounded_rect(cc_base_x - 1.0, pill_top + 14.0, 1.0, PILL_HEIGHT - 28.0, 0.5, (255, 255, 255, 45));
         state
             .canvas
             .draw_rounded_rect(nc_base_x - 1.0, pill_top + 14.0, 1.0, PILL_HEIGHT - 28.0, 0.5, (255, 255, 255, 45));
     } else {
+        let cc_group_x = ov_base_x - 6.0;
+        let cc_group_w = (cc_base_x + cc_w + 6.0) - cc_group_x;
         state
             .canvas
-            .draw_pill_shadow(cc_base_x - 6.0, pill_top, cc_w + 12.0, PILL_HEIGHT, 16.0, tray_shadow);
+            .draw_pill_shadow(cc_group_x, pill_top, cc_group_w, PILL_HEIGHT, 16.0, tray_shadow);
         state.canvas.draw_glass_pill(
-            cc_base_x - 6.0,
+            cc_group_x,
             pill_top,
-            cc_w + 12.0,
+            cc_group_w,
             PILL_HEIGHT,
             16.0,
             tray_fill,
@@ -1759,8 +1929,22 @@ fn render_and_present(state: &mut AppState) {
         );
     }
 
-    // Hover highlight inside Control Center / Notification Center.
-    if over_tray && local_x >= cc_base_x && local_x <= cc_base_x + cc_w {
+    // Hover highlight inside System Tray Overflow (^) / Control Center / Notification Center.
+    if over_tray && local_x >= ov_base_x && local_x <= ov_base_x + ov_w {
+        state.canvas.draw_rounded_rect(
+            ov_base_x + 2.0,
+            pill_top + 6.0,
+            ov_w - 4.0,
+            PILL_HEIGHT - 12.0,
+            11.0,
+            (255, 255, 255, 26),
+        );
+        state.hovered_tooltip = Some((
+            "Tray Apps & Hidden Icons (Right-click for full list)".to_string(),
+            ov_base_x + ov_w * 0.5,
+            pill_top - 10.0,
+        ));
+    } else if over_tray && local_x >= cc_base_x && local_x <= cc_base_x + cc_w {
         state.canvas.draw_rounded_rect(
             cc_base_x + 2.0,
             pill_top + 6.0,
@@ -1782,6 +1966,12 @@ fn render_and_present(state: &mut AppState) {
         state.hovered_tooltip = Some(("Notification Center".to_string(), nc_base_x + nc_w * 0.5, pill_top - 10.0));
     }
 
+    // Draw System Tray Overflow chevron (`^`) glyph.
+    let ov_lift = (ov_scale - 1.0) * 10.0;
+    let ov_cy = pill_top + PILL_HEIGHT * 0.5 - ov_lift;
+    let white = (241, 245, 249, 248);
+    state.canvas.draw_chevron_up_icon(ov_base_x + ov_w * 0.5, ov_cy, 18.0, white);
+
     // Draw Control Center glyphs (Wi-Fi + Volume + Battery).
     let mut power = SYSTEM_POWER_STATUS::default();
     let _ = unsafe { GetSystemPowerStatus(&mut power) };
@@ -1793,7 +1983,6 @@ fn render_and_present(state: &mut AppState) {
     let charging = power.ACLineStatus == 1;
     let cc_lift = (cc_scale - 1.0) * 10.0;
     let cc_cy = pill_top + PILL_HEIGHT * 0.5 - cc_lift;
-    let white = (241, 245, 249, 248);
     state.canvas.draw_wifi_icon(cc_base_x + 24.0, cc_cy, 19.0, white);
     state.canvas.draw_volume_icon(cc_base_x + 46.0, cc_cy - 9.0, 18.0, white);
     state.canvas.draw_battery_icon(cc_base_x + 73.0, cc_cy - 7.5, 26.0, 15.0, bat_pct, charging);
@@ -2081,6 +2270,92 @@ fn handle_click(state: &mut AppState, x: f32, y: f32, middle: bool) {
     }
 }
 
+fn show_tray_apps_menu(hwnd: HWND, anchor_x: i32, anchor_y: i32) {
+    // Snapshot entries without holding the STATE mutex while TrackPopupMenu runs.
+    let items: Vec<(String, EntryAction)> = STATE
+        .get()
+        .and_then(|m| m.try_lock().ok())
+        .map(|s| {
+            s.entries
+                .iter()
+                .filter(|e| !matches!(e.action, EntryAction::StartMenu))
+                .map(|e| (e.label.clone(), e.action.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return;
+        };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_SHOW_TRAY_OVERFLOW,
+            w!("Show Windows Hidden Tray Icons (^)"),
+        );
+        if !items.is_empty() {
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+        const APP_BASE_ID: usize = 5000;
+        for (idx, (label, action)) in items.iter().enumerate() {
+            let prefix = match action {
+                EntryAction::Window { .. } => "● ",
+                _ => "  ",
+            };
+            let display = format!("{prefix}{label}");
+            let wlabel = wide_null(&display);
+            let _ = AppendMenuW(menu, MF_STRING, APP_BASE_ID + idx, PCWSTR(wlabel.as_ptr()));
+        }
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+            anchor_x,
+            anchor_y,
+            0,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+
+        let id = cmd.0 as usize;
+        if id == MENU_SHOW_TRAY_OVERFLOW {
+            toggle_system_tray_overflow(anchor_x, anchor_y);
+        } else if id >= APP_BASE_ID {
+            let idx = id - APP_BASE_ID;
+            if let Some((_, action)) = items.get(idx) {
+                match action {
+                    EntryAction::Window { hwnd: raw } => {
+                        let target = HWND(*raw as *mut c_void);
+                        let fg = GetForegroundWindow();
+                        if IsWindow(target).as_bool() {
+                            if target == fg && !IsIconic(target).as_bool() {
+                                let _ = ShowWindow(target, SW_MINIMIZE);
+                            } else {
+                                let _ = ShowWindow(target, SW_RESTORE);
+                                let _ = SetForegroundWindow(target);
+                            }
+                        }
+                    }
+                    EntryAction::Shortcut { path } => {
+                        let wpath = wide_null(path);
+                        let _ = ShellExecuteW(
+                            None,
+                            w!("open"),
+                            PCWSTR(wpath.as_ptr()),
+                            PCWSTR::null(),
+                            PCWSTR::null(),
+                            SW_RESTORE,
+                        );
+                    }
+                    EntryAction::StartMenu => send_win_key_combo(None),
+                }
+            }
+        }
+    }
+}
+
 fn show_context_menu(hwnd: HWND) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
@@ -2101,6 +2376,19 @@ fn show_context_menu(hwnd: HWND) {
         } else {
             w!("Auto-Hide Dock: OFF")
         };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_SHOW_TRAY_OVERFLOW,
+            w!("Show Hidden Tray Icons (^)"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            MENU_RESTORE_WALLPAPER,
+            w!("Refresh Wallpaper & Desktop"),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_TASKBAR, w!("Show / Hide Native Taskbar"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_UNIFIED, w!("Toggle Unified / Split Tray Pill"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_AUTOHIDE, autohide_label);
@@ -2124,6 +2412,12 @@ fn show_context_menu(hwnd: HWND) {
         let _ = DestroyMenu(menu);
 
         match cmd.0 as usize {
+            MENU_SHOW_TRAY_OVERFLOW => {
+                toggle_system_tray_overflow(pt.x, pt.y);
+            }
+            MENU_RESTORE_WALLPAPER => {
+                refresh_desktop_wallpaper();
+            }
             MENU_TOGGLE_TASKBAR => {
                 if let Some(m) = STATE.get() {
                     if let Ok(mut s) = m.lock() {
@@ -2194,11 +2488,17 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let middle = msg == WM_MBUTTONDOWN;
             let mut panel_view: Option<crate::control_panel::state::View> = None;
+            let mut overflow_anchor: Option<(i32, i32)> = None;
             if let Some(m) = STATE.get() {
                 if let Ok(mut state) = m.try_lock() {
+                    let (ox, oy, ow, oh) = state.overflow_rect;
                     let (cx, cy, cw, ch) = state.cc_rect;
                     let (nx, ny, nw, nh) = state.nc_rect;
-                    if !middle && x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                    if !middle && x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                        let screen_x = (ox + ow * 0.5) as i32;
+                        let screen_y = state.screen_h - OVERLAY_HEIGHT + oy as i32;
+                        overflow_anchor = Some((screen_x, screen_y));
+                    } else if !middle && x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
                         panel_view = Some(crate::control_panel::state::View::Controls);
                     } else if !middle && x >= nx && x <= nx + nw && y >= ny && y <= ny + nh {
                         panel_view = Some(crate::control_panel::state::View::Notifications);
@@ -2208,14 +2508,33 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                 }
             }
-            // Open/close Control Panel RS strictly outside the STATE mutex lock!
-            if let Some(view) = panel_view {
+            // Open/close native tray overflow or Control Panel RS strictly outside the STATE mutex lock!
+            if let Some((ax, ay)) = overflow_anchor {
+                toggle_system_tray_overflow(ax, ay);
+            } else if let Some(view) = panel_view {
                 crate::windows_panel::toggle_panel(view);
             }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            show_context_menu(hwnd);
+            let x = (lparam.0 & 0xFFFF) as i16 as f32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let tray_menu_anchor: Option<(i32, i32)> = STATE
+                .get()
+                .and_then(|m| m.try_lock().ok())
+                .and_then(|state| {
+                    let (ox, oy, ow, oh) = state.overflow_rect;
+                    if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                        Some(((ox + ow * 0.5) as i32, state.screen_h - OVERLAY_HEIGHT + oy as i32))
+                    } else {
+                        None
+                    }
+                });
+            if let Some((ax, ay)) = tray_menu_anchor {
+                show_tray_apps_menu(hwnd, ax, ay);
+            } else {
+                show_context_menu(hwnd);
+            }
             LRESULT(0)
         }
         WM_HOTKEY => {
@@ -2340,6 +2659,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         apps_anim: DockAnimationState::new(TaskbarEdge::Bottom),
         tray_anim: DockAnimationState::new(TaskbarEdge::Bottom),
         apps_pill_rect: (0.0, 0.0, 0.0, 0.0),
+        overflow_rect: (0.0, 0.0, 0.0, 0.0),
         cc_rect: (0.0, 0.0, 0.0, 0.0),
         nc_rect: (0.0, 0.0, 0.0, 0.0),
         canvas: Canvas::new(screen_w as u32, OVERLAY_HEIGHT as u32),
@@ -2368,6 +2688,9 @@ pub fn run_windows_dock() -> Result<(), String> {
 
     // Prepare the integrated Control Panel RS popup (hidden until Control/Notification pill is clicked).
     crate::windows_panel::init_panel(screen_w, screen_h);
+
+    // Wait briefly at login so Explorer finishes painting the desktop wallpaper before hiding.
+    wait_for_shell_ready();
 
     // Hide native taskbar while Taskbar RS runs (restored automatically on exit).
     set_native_taskbar_visible(false);

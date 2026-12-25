@@ -492,6 +492,45 @@ impl Canvas {
         // Clapper
         self.draw_rounded_rect(cx - s * 0.11, cy + s * 0.30, s * 0.22, s * 0.14, s * 0.07, rgba);
     }
+
+    /// Draw a crisp anti-aliased upward chevron (`^`) for the System Tray overflow button.
+    pub fn draw_chevron_up_icon(&mut self, cx: f32, cy: f32, size: f32, rgba: (u8, u8, u8, u8)) {
+        let half_w = size * 0.34;
+        let half_h = size * 0.18;
+        let stroke = (size * 0.105).max(1.25);
+        let p0 = (cx - half_w, cy + half_h);
+        let p1 = (cx, cy - half_h);
+        let p2 = (cx + half_w, cy + half_h);
+
+        let min_x = (cx - half_w - stroke - 2.0).floor().max(0.0) as i32;
+        let max_x = (cx + half_w + stroke + 2.0).ceil().min(self.width as f32 - 1.0) as i32;
+        let min_y = (cy - half_h - stroke - 2.0).floor().max(0.0) as i32;
+        let max_y = (cy + half_h + stroke + 2.0).ceil().min(self.height as f32 - 1.0) as i32;
+
+        let seg_dist = |px: f32, py: f32, a: (f32, f32), b: (f32, f32)| -> f32 {
+            let abx = b.0 - a.0;
+            let aby = b.1 - a.1;
+            let apx = px - a.0;
+            let apy = py - a.1;
+            let denom = (abx * abx + aby * aby).max(1e-5);
+            let t = ((apx * abx + apy * aby) / denom).clamp(0.0, 1.0);
+            let dx = apx - abx * t;
+            let dy = apy - aby * t;
+            (dx * dx + dy * dy).sqrt()
+        };
+
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let d = seg_dist(x as f32 + 0.5, y as f32 + 0.5, p0, p1)
+                    .min(seg_dist(x as f32 + 0.5, y as f32 + 0.5, p1, p2));
+                let cov = (stroke * 0.5 + 0.65 - d).clamp(0.0, 1.0);
+                if cov > 0.01 {
+                    let a = (rgba.3 as f32 * cov).round() as u8;
+                    self.blend_pixel(x, y, rgba.2, rgba.1, rgba.0, a);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -517,6 +556,16 @@ mod tests {
         let center = c.pixels[32 * 64 + 32];
         assert!(((center >> 24) & 0xFF) > 0, "litefiles icon center should be painted");
         assert_eq!(c.pixels[0], 0, "corner outside icon should remain transparent");
+    }
+
+    #[test]
+    fn chevron_up_icon_renders_peak_pixel() {
+        let mut c = Canvas::new(32, 32);
+        c.draw_chevron_up_icon(16.0, 16.0, 16.0, (255, 255, 255, 255));
+        let peak_y = (16.0f32 - 16.0 * 0.18).round() as usize;
+        let peak = c.pixels[peak_y * 32 + 16];
+        assert!(((peak >> 24) & 0xFF) > 120, "chevron peak should be opaque");
+        assert_eq!(c.pixels[0], 0, "corner should stay transparent");
     }
 
     #[test]
