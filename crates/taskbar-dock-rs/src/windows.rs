@@ -103,11 +103,10 @@ struct CustomTrayApp {
 
 #[derive(Clone)]
 struct PreviewCard {
+    hwnd: isize,
     title: String,
     subtitle: &'static str,
     is_active: bool,
-    cx: f32,
-    bottom_y: f32,
     icon: Option<IconBitmap>,
     snapshot: Option<IconBitmap>,
 }
@@ -124,6 +123,8 @@ struct DockEntry {
     id: u64,
     label: String,
     action: EntryAction,
+    /// All open top-level window HWNDs grouped under this app (for multi-window previews).
+    windows: Vec<isize>,
     icon: Option<IconBitmap>,
     is_running: bool,
     is_active: bool,
@@ -314,10 +315,12 @@ struct AppState {
     canvas: Canvas,
     dib: DockDib,
     hovered_tooltip: Option<(String, f32, f32)>,
-    hovered_preview: Option<PreviewCard>,
+    hovered_previews: Vec<PreviewCard>,
+    preview_anchor: (f32, f32),
+    preview_rects: Vec<(f32, f32, f32, f32, isize)>,
     hover_app_id: Option<u64>,
     hover_started_at: Option<std::time::Instant>,
-    preview_cache: Option<(isize, std::time::Instant, IconBitmap)>,
+    preview_cache: HashMap<isize, (std::time::Instant, IconBitmap)>,
     last_cursor: (i32, i32),
     last_minute: u16,
     battery_cache: (u8, bool, Option<std::time::Instant>),
@@ -1727,6 +1730,7 @@ fn refresh_entries(state: &mut AppState) {
         id: 1,
         label: "Start".to_string(),
         action: EntryAction::StartMenu,
+        windows: Vec::new(),
         icon: None,
         is_running: false,
         is_active: false,
@@ -1742,6 +1746,7 @@ fn refresh_entries(state: &mut AppState) {
                 action: EntryAction::Shortcut {
                     path: p.path.clone(),
                 },
+                windows: Vec::new(),
                 icon: p.icon.clone(),
                 is_running: false,
                 is_active: false,
@@ -1797,9 +1802,11 @@ fn refresh_entries(state: &mut AppState) {
                 || (pl.contains("dell update") && exe_file.contains("dell"))
         }) {
             let pinned = &mut entries[idx];
-            pinned.action = EntryAction::Window {
-                hwnd: hwnd.0 as isize,
-            };
+            let raw_hwnd = hwnd.0 as isize;
+            if !pinned.windows.contains(&raw_hwnd) {
+                pinned.windows.push(raw_hwnd);
+            }
+            pinned.action = EntryAction::Window { hwnd: raw_hwnd };
             pinned.is_running = true;
             pinned.is_active = hwnd == fg;
             let keep_dell_icon = pinned.id == 4 && !exe_file.contains("dell");
@@ -1813,7 +1820,7 @@ fn refresh_entries(state: &mut AppState) {
             continue;
         }
 
-        // Skip duplicates for the same non-UWP exe (O(N) compare, zero extra syscalls).
+        // Group multiple windows for the same app together so hover previews show all of them.
         let is_uwp_host = lower_exe.ends_with("applicationframehost.exe");
         let dup_idx = entries.iter().enumerate().position(|(i, e)| {
             matches!(e.action, EntryAction::Window { .. })
@@ -1824,11 +1831,13 @@ fn refresh_entries(state: &mut AppState) {
                 }
         });
         if let Some(i) = dup_idx {
+            let raw_hwnd = hwnd.0 as isize;
+            if !entries[i].windows.contains(&raw_hwnd) {
+                entries[i].windows.push(raw_hwnd);
+            }
             if hwnd == fg {
                 entries[i].is_active = true;
-                entries[i].action = EntryAction::Window {
-                    hwnd: hwnd.0 as isize,
-                };
+                entries[i].action = EntryAction::Window { hwnd: raw_hwnd };
                 entries[i].label = title;
             }
             continue;
@@ -1840,6 +1849,7 @@ fn refresh_entries(state: &mut AppState) {
             action: EntryAction::Window {
                 hwnd: hwnd.0 as isize,
             },
+            windows: vec![hwnd.0 as isize],
             icon,
             is_running: true,
             is_active: hwnd == fg,
@@ -1867,6 +1877,7 @@ fn refresh_entries(state: &mut AppState) {
             "Recycle Bin".to_string()
         },
         action: EntryAction::RecycleBin { empty: rb_empty },
+        windows: Vec::new(),
         icon: None,
         is_running: false,
         is_active: false,
@@ -2015,15 +2026,23 @@ fn render_and_present(state: &mut AppState) {
             .map(|t| t.elapsed() < std::time::Duration::from_secs(2))
             .unwrap_or(false);
     let preview_just_ready = state.hover_app_id.is_some()
-        && state.hovered_preview.is_none()
+        && state.hovered_previews.is_empty()
         && state
             .hover_started_at
             .map(|t| t.elapsed() >= std::time::Duration::from_secs(2))
             .unwrap_or(false);
+    let over_preview = !state.hovered_previews.is_empty()
+        && state.preview_rects.iter().any(|&(rx, ry, rw, rh, _)| {
+            local_x >= rx - 8.0
+                && local_x <= rx + rw + 8.0
+                && local_y >= ry - 8.0
+                && local_y <= ry + rh + 24.0
+        });
 
     let animating = !state.apps_anim.is_idle() || !state.tray_anim.is_idle() || reveal_animating;
-    let near_bottom =
-        state.tray_popup_open || local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0);
+    let near_bottom = state.tray_popup_open
+        || over_preview
+        || local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0);
     let shimmer_phase = if state.shimmer_enabled && state.dock_reveal > 0.5 {
         Some((state.shimmer_origin.elapsed().as_secs_f32() % 4.8) / 4.8)
     } else {
@@ -2129,7 +2148,14 @@ fn render_and_present(state: &mut AppState) {
 
     // 3. Draw every app icon with exact Windows 11 native bitmap & macOS lift!
     state.hovered_tooltip = None;
-    state.hovered_preview = None;
+    // Keep existing previews alive while the cursor moves up from the dock icon onto the cards.
+    let kept_previews = if over_preview && (!over_apps || state.apps_anim.closest_index.is_none()) {
+        std::mem::take(&mut state.hovered_previews)
+    } else {
+        Vec::new()
+    };
+    state.hovered_previews.clear();
+    let fg_now = unsafe { GetForegroundWindow() }.0 as isize;
     let entry_count = state.entries.len();
     for (i, entry) in state.entries.iter_mut().enumerate() {
         let tr = state.apps_anim.items[i].transform;
@@ -2239,7 +2265,7 @@ fn render_and_present(state: &mut AppState) {
             } else {
                 entry.label.clone()
             };
-            if let EntryAction::Window { hwnd } = entry.action {
+            if matches!(entry.action, EntryAction::Window { .. }) && !entry.windows.is_empty() {
                 if state.hover_app_id != Some(entry.id) {
                     state.hover_app_id = Some(entry.id);
                     state.hover_started_at = Some(std::time::Instant::now());
@@ -2249,54 +2275,68 @@ fn render_and_present(state: &mut AppState) {
                     .map(|t| t.elapsed() >= std::time::Duration::from_secs(2))
                     .unwrap_or(false);
                 if paused_2s {
-                    let need_capture = match state.preview_cache {
-                        Some((cached_hwnd, at, _)) => {
-                            cached_hwnd != hwnd || at.elapsed() >= std::time::Duration::from_secs(2)
+                    state.preview_anchor = (cx, pill_top - 14.0);
+                    for &wh in entry.windows.iter().take(6) {
+                        let need_capture = match state.preview_cache.get(&wh) {
+                            Some((at, _)) => at.elapsed() >= std::time::Duration::from_secs(2),
+                            None => true,
+                        };
+                        if need_capture {
+                            if let Some(bmp) =
+                                capture_window_preview(HWND(wh as *mut c_void), 248, 110)
+                            {
+                                state
+                                    .preview_cache
+                                    .insert(wh, (std::time::Instant::now(), bmp));
+                            } else {
+                                state.preview_cache.remove(&wh);
+                            }
                         }
-                        None => true,
-                    };
-                    if need_capture {
-                        if let Some(bmp) =
-                            capture_window_preview(HWND(hwnd as *mut c_void), 248, 110)
-                        {
-                            state.preview_cache = Some((hwnd, std::time::Instant::now(), bmp));
+                        let raw_title = window_title(HWND(wh as *mut c_void));
+                        let short_title = if raw_title.is_empty() {
+                            label.clone()
+                        } else if raw_title.chars().count() > 24 {
+                            let s: String = raw_title.chars().take(23).collect();
+                            format!("{s}…")
                         } else {
-                            state.preview_cache = None;
-                        }
+                            raw_title
+                        };
+                        let win_active = wh == fg_now;
+                        let snapshot = state.preview_cache.get(&wh).map(|(_, b)| b.clone());
+                        state.hovered_previews.push(PreviewCard {
+                            hwnd: wh,
+                            title: short_title,
+                            subtitle: if win_active {
+                                "Active • Click to minimize"
+                            } else {
+                                "Click • Middle-click close"
+                            },
+                            is_active: win_active,
+                            icon: entry.icon.clone(),
+                            snapshot,
+                        });
                     }
-                    let snapshot = state
-                        .preview_cache
-                        .as_ref()
-                        .filter(|(h, _, _)| *h == hwnd)
-                        .map(|(_, _, b)| b.clone());
-                    state.hovered_preview = Some(PreviewCard {
-                        title: label,
-                        subtitle: if entry.is_active {
-                            "Active • Click to minimize"
-                        } else {
-                            "Running • Click to focus"
-                        },
-                        is_active: entry.is_active,
-                        cx,
-                        bottom_y: pill_top - 14.0,
-                        icon: entry.icon.clone(),
-                        snapshot,
-                    });
                 } else {
                     state.hovered_tooltip = Some((label, cx, draw_y - 12.0));
                 }
             } else {
                 state.hover_app_id = None;
                 state.hover_started_at = None;
-                state.preview_cache = None;
                 state.hovered_tooltip = Some((label, cx, draw_y - 12.0));
             }
         }
     }
     if !over_apps || state.apps_anim.closest_index.is_none() {
-        state.hover_app_id = None;
-        state.hover_started_at = None;
-        state.preview_cache = None;
+        if over_preview && !kept_previews.is_empty() {
+            state.hovered_previews = kept_previews;
+        } else {
+            state.hover_app_id = None;
+            state.hover_started_at = None;
+            state.preview_rects.clear();
+            state
+                .preview_cache
+                .retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(10));
+        }
     }
 
     // 4. Bottom-right System Tray Overflow (^), Control Center & Notification Center Pill.
@@ -2514,99 +2554,101 @@ fn render_and_present(state: &mut AppState) {
         .canvas
         .draw_bell_icon(nc_base_x + nc_w - 20.0, nc_cy, 18.0, white);
 
-    // Draw frosted-glass tab preview card with live active page snapshot for hovered running apps.
-    let preview_box = state.hovered_preview.as_ref().map(|card| {
-        let pw = 272.0f32;
-        let ph = 162.0f32;
-        let px = (card.cx - pw * 0.5).clamp(8.0, w as f32 - pw - 8.0);
-        let py = (card.bottom_y - ph).max(6.0);
-        // Outer glass card matching the dock's frosted theme.
-        state.canvas.draw_pill_shadow(px, py, pw, ph, 14.0, 9.0);
-        state.canvas.draw_glass_pill(
-            px,
-            py,
-            pw,
-            ph,
-            14.0,
-            (22, 26, 36, 240),
-            (115, 208, 255, 128),
-        );
-        // Header mini icon & active status dot.
-        if let Some(ref bmp) = card.icon {
+    // Draw Muelle Liquid Glass preview strip showing ALL open windows for the hovered app.
+    state.preview_rects.clear();
+    let mut preview_boxes: Vec<(String, &'static str, i32, i32, i32, i32)> = Vec::new();
+    if !state.hovered_previews.is_empty() {
+        let count = state.hovered_previews.len();
+        let gap = 10.0f32;
+        let max_total_w = (w as f32 - 24.0).max(200.0);
+        let pw = ((max_total_w - (count.saturating_sub(1) as f32) * gap) / count as f32)
+            .clamp(168.0, 264.0);
+        let ph = 158.0f32;
+        let total_w = count as f32 * pw + (count.saturating_sub(1) as f32) * gap;
+        let (anchor_cx, bottom_y) = state.preview_anchor;
+        let start_x = (anchor_cx - total_w * 0.5).clamp(8.0, (w as f32 - total_w - 8.0).max(8.0));
+        let py = (bottom_y - ph).max(6.0);
+
+        for (idx, card) in state.hovered_previews.iter().enumerate() {
+            let px = start_x + idx as f32 * (pw + gap);
+            let card_hov =
+                local_x >= px && local_x <= px + pw && local_y >= py && local_y <= py + ph;
+            state.preview_rects.push((px, py, pw, ph, card.hwnd));
+
+            let card_pal = if palette.light {
+                palette
+            } else {
+                MuellePalette {
+                    tint: palette.panel_tint,
+                    ..palette
+                }
+            };
+            state.canvas.draw_muelle_glass_pill(
+                px,
+                py,
+                pw,
+                ph,
+                14.0,
+                &card_pal,
+                card_hov || card.is_active,
+                None,
+            );
+            // Header mini icon & active status dot.
+            if let Some(ref bmp) = card.icon {
+                state
+                    .canvas
+                    .blit_icon_bilinear(bmp, px + 11.0, py + 8.0, 18.0, 18.0);
+            }
+            let dot_col = if card.is_active {
+                (96, 205, 255, 255)
+            } else {
+                (148, 163, 184, 190)
+            };
             state
                 .canvas
-                .blit_icon_bilinear(bmp, px + 12.0, py + 9.0, 18.0, 18.0);
-        }
-        let dot_col = if card.is_active {
-            (96, 205, 255, 255)
-        } else {
-            (148, 163, 184, 190)
-        };
-        state
-            .canvas
-            .draw_rounded_rect(px + pw - 18.0, py + 14.0, 7.0, 7.0, 3.5, dot_col);
-        // Inner live preview frame.
-        let ix = px + 10.0;
-        let iy = py + 34.0;
-        let iw = pw - 20.0;
-        let ih = ph - 66.0;
-        state
-            .canvas
-            .draw_glass_pill(ix, iy, iw, ih, 10.0, (14, 18, 28, 232), (255, 255, 255, 44));
-        if let Some(ref snap) = card.snapshot {
-            let max_sw = iw - 6.0;
-            let max_sh = ih - 6.0;
-            let sc = (max_sw / snap.width.max(1) as f32).min(max_sh / snap.height.max(1) as f32);
-            let dw = snap.width as f32 * sc;
-            let dh = snap.height as f32 * sc;
-            let dx = ix + (iw - dw) * 0.5;
-            let dy = iy + (ih - dh) * 0.5;
-            state.canvas.blit_icon_bilinear(snap, dx, dy, dw, dh);
-        } else {
-            // Fallback for minimized / protected windows: clean icon preview.
-            state.canvas.draw_rounded_rect(
-                ix + iw - 42.0,
-                iy + 8.0,
-                6.0,
-                6.0,
-                3.0,
-                (255, 255, 255, 55),
-            );
-            state.canvas.draw_rounded_rect(
-                ix + iw - 30.0,
-                iy + 8.0,
-                6.0,
-                6.0,
-                3.0,
-                (255, 255, 255, 55),
-            );
-            state.canvas.draw_rounded_rect(
-                ix + iw - 18.0,
-                iy + 8.0,
-                6.0,
-                6.0,
-                3.0,
-                (248, 113, 113, 145),
-            );
-            if let Some(ref bmp) = card.icon {
+                .draw_rounded_rect(px + pw - 17.0, py + 13.0, 7.0, 7.0, 3.5, dot_col);
+            // Inner live preview frame.
+            let ix = px + 9.0;
+            let iy = py + 33.0;
+            let iw = pw - 18.0;
+            let ih = ph - 64.0;
+            let inner_bg = if palette.light {
+                (226, 232, 240, 220)
+            } else {
+                (14, 18, 28, 232)
+            };
+            state
+                .canvas
+                .draw_glass_pill(ix, iy, iw, ih, 10.0, inner_bg, palette.separator);
+            if let Some(ref snap) = card.snapshot {
+                let max_sw = iw - 6.0;
+                let max_sh = ih - 6.0;
+                let sc =
+                    (max_sw / snap.width.max(1) as f32).min(max_sh / snap.height.max(1) as f32);
+                let dw = snap.width as f32 * sc;
+                let dh = snap.height as f32 * sc;
+                let dx = ix + (iw - dw) * 0.5;
+                let dy = iy + (ih - dh) * 0.5;
+                state.canvas.blit_icon_bilinear(snap, dx, dy, dw, dh);
+            } else if let Some(ref bmp) = card.icon {
                 state.canvas.blit_icon_bilinear(
                     bmp,
-                    ix + iw * 0.5 - 24.0,
-                    iy + (ih - 48.0) * 0.5,
-                    48.0,
-                    48.0,
+                    ix + iw * 0.5 - 22.0,
+                    iy + (ih - 44.0) * 0.5,
+                    44.0,
+                    44.0,
                 );
             }
+            preview_boxes.push((
+                card.title.clone(),
+                card.subtitle,
+                px as i32,
+                py as i32,
+                pw as i32,
+                ph as i32,
+            ));
         }
-        (
-            card.title.clone(),
-            card.subtitle,
-            px as i32,
-            py as i32,
-            pw as i32,
-            ph as i32,
-        )
-    });
+    }
 
     // Muelle Liquid Glass tray icon-grid popup (only icons; name appears as tooltip on hover).
     state.tray_popup_items.clear();
@@ -2779,7 +2821,7 @@ fn render_and_present(state: &mut AppState) {
     }
 
     // Draw tooltip background pill (for pinned non-running apps, Start, Recycle Bin, tray popup, and tray pills).
-    let tooltip_box = if preview_box.is_none() {
+    let tooltip_box = if preview_boxes.is_empty() {
         state.hovered_tooltip.as_ref().map(|(label, cx, top_y)| {
             let tw = (label.chars().count() as f32 * 9.6 + 30.0).clamp(88.0, 380.0);
             let th = 36.0f32;
@@ -2856,28 +2898,28 @@ fn render_and_present(state: &mut AppState) {
             58,
         );
 
-        // Draw tab preview card title + subtitle.
-        if let Some((title, subtitle, px, py, pw, ph)) = preview_box {
+        // Draw title + subtitle for every open-window preview card.
+        for (title, subtitle, px, py, pw, ph) in preview_boxes {
             draw_text_cached(
                 hdc_mem,
                 state.dib.font_tooltip,
                 &title,
-                px + 36,
+                px + 34,
                 py + 5,
-                pw - 60,
+                pw - 56,
                 25,
-                0x00F8FAFC,
+                time_col,
                 (DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
             );
             draw_text_cached(
                 hdc_mem,
                 state.dib.font_preview_sub,
                 subtitle,
-                px + 12,
-                py + ph - 32,
-                pw - 24,
+                px + 10,
+                py + ph - 31,
+                pw - 20,
                 19,
-                0x00CBD5E1,
+                date_col,
                 (DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
             );
             fix_alpha_rect(
@@ -3398,8 +3440,37 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         && x <= px + pw
                         && y >= py
                         && y <= py + ph;
+                    let clicked_preview = state
+                        .preview_rects
+                        .iter()
+                        .find(|&&(rx, ry, rw, rh, _)| {
+                            x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                        })
+                        .map(|&(_, _, _, _, wh)| wh);
 
-                    if !middle && in_popup {
+                    if let Some(wh) = clicked_preview {
+                        let target = HWND(wh as *mut c_void);
+                        unsafe {
+                            if IsWindow(target).as_bool() {
+                                if middle {
+                                    let _ = PostMessageW(target, WM_CLOSE, WPARAM(0), LPARAM(0));
+                                } else {
+                                    let fg = GetForegroundWindow();
+                                    if target == fg && !IsIconic(target).as_bool() {
+                                        let _ = ShowWindow(target, SW_MINIMIZE);
+                                    } else {
+                                        let _ = ShowWindow(target, SW_RESTORE);
+                                        let _ = SetForegroundWindow(target);
+                                    }
+                                }
+                            }
+                        }
+                        state.hovered_previews.clear();
+                        state.preview_rects.clear();
+                        state.hover_app_id = None;
+                        state.hover_started_at = None;
+                        state.force_redraw = true;
+                    } else if !middle && in_popup {
                         if let Some(&(_, _, _, _, id)) = state
                             .tray_popup_items
                             .iter()
@@ -3594,7 +3665,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(600);
                     state.screen_w = sw;
                     state.screen_h = sh;
-                    state.preview_cache = None;
+                    state.preview_cache.clear();
                     state.force_redraw = true;
                     if state.native_taskbar_hidden {
                         expand_work_area_to_full_screen();
@@ -3714,10 +3785,12 @@ pub fn run_windows_dock() -> Result<(), String> {
         canvas: Canvas::new(screen_w as u32, OVERLAY_HEIGHT as u32),
         dib: DockDib::new(),
         hovered_tooltip: None,
-        hovered_preview: None,
+        hovered_previews: Vec::new(),
+        preview_anchor: (0.0, 0.0),
+        preview_rects: Vec::new(),
         hover_app_id: None,
         hover_started_at: None,
-        preview_cache: None,
+        preview_cache: HashMap::new(),
         last_cursor: (-1, -1),
         last_minute: 99,
         battery_cache: (100, false, None),
