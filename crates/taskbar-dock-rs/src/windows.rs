@@ -295,6 +295,9 @@ struct AppState {
     overflow_rect: (f32, f32, f32, f32),
     cc_rect: (f32, f32, f32, f32),
     nc_rect: (f32, f32, f32, f32),
+    tray_popup_open: bool,
+    tray_popup_rect: (f32, f32, f32, f32),
+    tray_popup_items: Vec<(f32, f32, f32, f32, u64)>,
     canvas: Canvas,
     dib: DockDib,
     hovered_tooltip: Option<(String, f32, f32)>,
@@ -1238,7 +1241,10 @@ fn is_app_window(hwnd: HWND, self_hwnd: HWND) -> bool {
         if title.is_empty() {
             return false;
         }
-        if title == "Program Manager" || title == "Settings" && (rect.right - rect.left) == 0 {
+        if title == "Program Manager"
+            || title == "PopupHost"
+            || (title == "Settings" && (rect.right - rect.left) == 0)
+        {
             return false;
         }
         true
@@ -1700,12 +1706,14 @@ fn render_and_present(state: &mut AppState) {
         VisibilityMode::AlwaysVisible => true,
         VisibilityMode::AutoHide => {
             panel_open
+                || state.tray_popup_open
                 || cursor.y >= state.screen_h - 6
                 || (state.dock_revealed
                     && local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0))
         }
         VisibilityMode::Intelligent => {
             panel_open
+                || state.tray_popup_open
                 || cursor.y >= state.screen_h - 6
                 || (state.dock_revealed
                     && local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0))
@@ -1740,7 +1748,8 @@ fn render_and_present(state: &mut AppState) {
             .unwrap_or(false);
 
     let animating = !state.apps_anim.is_idle() || !state.tray_anim.is_idle() || reveal_animating;
-    let near_bottom = local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0);
+    let near_bottom =
+        state.tray_popup_open || local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0);
     let shimmer_phase = if state.shimmer_enabled && state.dock_reveal > 0.5 {
         Some((state.shimmer_origin.elapsed().as_secs_f32() % 4.8) / 4.8)
     } else {
@@ -2325,7 +2334,134 @@ fn render_and_present(state: &mut AppState) {
         )
     });
 
-    // Draw tooltip background pill (for pinned non-running apps, Start, Recycle Bin, and tray pills).
+    // Muelle Liquid Glass tray icon-grid popup (only icons; name appears as tooltip on hover).
+    state.tray_popup_items.clear();
+    state.tray_popup_rect = (0.0, 0.0, 0.0, 0.0);
+    if state.tray_popup_open {
+        let cell = 44.0f32;
+        let gap = 6.0f32;
+        let pad = 10.0f32;
+        let app_indices: Vec<usize> = state
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| !matches!(e.action, EntryAction::StartMenu))
+            .map(|(i, _)| i)
+            .collect();
+        let total_cells = app_indices.len() + 1; // +1 for native Windows hidden tray icons (^)
+        let cols = if total_cells <= 4 {
+            total_cells.max(1)
+        } else if total_cells <= 8 {
+            4
+        } else {
+            5
+        };
+        let rows = total_cells.div_ceil(cols);
+        let pop_w = cols as f32 * cell + (cols - 1) as f32 * gap + pad * 2.0;
+        let pop_h = rows as f32 * cell + (rows - 1) as f32 * gap + pad * 2.0;
+        let pop_x =
+            (ov_base_x + ov_w * 0.5 - pop_w * 0.5).clamp(8.0, (w as f32 - pop_w - 8.0).max(8.0));
+        let pop_y = (pill_top - pop_h - 10.0).max(8.0);
+        state.tray_popup_rect = (pop_x, pop_y, pop_w, pop_h);
+
+        state.canvas.draw_muelle_glass_pill(
+            pop_x,
+            pop_y,
+            pop_w,
+            pop_h,
+            16.0,
+            &palette,
+            false,
+            shimmer_phase,
+        );
+
+        let cell_hover_spot = if palette.light {
+            (0, 0, 0, 22)
+        } else {
+            (255, 255, 255, 32)
+        };
+        for slot_i in 0..total_cells {
+            let col = slot_i % cols;
+            let row = slot_i / cols;
+            let cx0 = pop_x + pad + col as f32 * (cell + gap);
+            let cy0 = pop_y + pad + row as f32 * (cell + gap);
+            let is_hov =
+                local_x >= cx0 && local_x <= cx0 + cell && local_y >= cy0 && local_y <= cy0 + cell;
+            if is_hov {
+                state
+                    .canvas
+                    .draw_rounded_rect(cx0, cy0, cell, cell, 10.0, cell_hover_spot);
+            }
+            let icon_s = if is_hov { 32.0 } else { 29.0 };
+            let ix = cx0 + (cell - icon_s) * 0.5;
+            let iy = cy0 + (cell - icon_s) * 0.5 - if is_hov { 1.5 } else { 0.0 };
+
+            if slot_i < app_indices.len() {
+                let entry = &state.entries[app_indices[slot_i]];
+                if let EntryAction::RecycleBin { empty } = entry.action {
+                    state
+                        .canvas
+                        .draw_recycle_bin_icon(ix, iy, icon_s, empty, palette.light);
+                } else if let Some(ref bmp) = entry.icon {
+                    state.canvas.blit_icon_bilinear(bmp, ix, iy, icon_s, icon_s);
+                } else if entry.label.eq_ignore_ascii_case("Dell Update") {
+                    state.canvas.draw_dell_update_icon(ix, iy, icon_s);
+                } else {
+                    state.canvas.draw_rounded_rect(
+                        ix + 2.0,
+                        iy + 2.0,
+                        icon_s - 4.0,
+                        icon_s - 4.0,
+                        7.0,
+                        (96, 165, 250, 225),
+                    );
+                }
+                if entry.is_running {
+                    let iw = if entry.is_active { 12.0 } else { 4.5 };
+                    state.canvas.draw_rounded_rect(
+                        cx0 + (cell - iw) * 0.5,
+                        cy0 + cell - 4.5,
+                        iw,
+                        2.5,
+                        1.25,
+                        palette.indicator,
+                    );
+                }
+                if is_hov {
+                    let lbl = if entry.label.chars().count() > 28 {
+                        let s: String = entry.label.chars().take(27).collect();
+                        format!("{s}…")
+                    } else {
+                        entry.label.clone()
+                    };
+                    state.hovered_tooltip = Some((lbl, cx0 + cell * 0.5, cy0 - 6.0));
+                }
+                state
+                    .tray_popup_items
+                    .push((cx0, cy0, cell, cell, entry.id));
+            } else {
+                // Native Windows hidden tray icons overflow trigger inside the grid.
+                state.canvas.draw_chevron_up_icon(
+                    cx0 + cell * 0.5,
+                    cy0 + cell * 0.5,
+                    18.0,
+                    palette.text,
+                );
+                if is_hov {
+                    state.hovered_tooltip = Some((
+                        "Windows Hidden Icons".to_string(),
+                        cx0 + cell * 0.5,
+                        cy0 - 6.0,
+                    ));
+                }
+                state
+                    .tray_popup_items
+                    .push((cx0, cy0, cell, cell, u64::MAX));
+            }
+        }
+    }
+
+    // Draw tooltip background pill (for pinned non-running apps, Start, Recycle Bin, tray popup, and tray pills).
     let tooltip_box = if preview_box.is_none() {
         state.hovered_tooltip.as_ref().map(|(label, cx, top_y)| {
             let tw = (label.chars().count() as f32 * 9.6 + 30.0).clamp(88.0, 380.0);
@@ -2701,103 +2837,6 @@ fn show_app_context_menu(
     }
 }
 
-fn show_tray_apps_menu(hwnd: HWND, anchor_x: i32, anchor_y: i32) {
-    // Snapshot entries without holding the STATE mutex while TrackPopupMenu runs.
-    let items: Vec<(String, EntryAction, bool)> = STATE
-        .get()
-        .and_then(|m| m.try_lock().ok())
-        .map(|s| {
-            s.entries
-                .iter()
-                .filter(|e| !matches!(e.action, EntryAction::StartMenu))
-                .map(|e| (e.label.clone(), e.action.clone(), e.is_active))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return;
-        };
-        let _ = AppendMenuW(
-            menu,
-            MF_STRING,
-            MENU_SHOW_TRAY_OVERFLOW,
-            w!("Show Windows Hidden Tray Icons (^)"),
-        );
-        if !items.is_empty() {
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        }
-        const APP_BASE_ID: usize = 5000;
-        for (idx, (label, action, is_active)) in items.iter().enumerate() {
-            let prefix = match (action, *is_active) {
-                (EntryAction::Window { .. }, true) => "★ ",
-                (EntryAction::Window { .. }, false) => "● ",
-                _ => "  ",
-            };
-            let display = format!("{prefix}{label}");
-            let wlabel = wide_null(&display);
-            let _ = AppendMenuW(menu, MF_STRING, APP_BASE_ID + idx, PCWSTR(wlabel.as_ptr()));
-        }
-        let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
-            anchor_x,
-            anchor_y,
-            0,
-            hwnd,
-            None,
-        );
-        let _ = DestroyMenu(menu);
-
-        let id = cmd.0 as usize;
-        if id == MENU_SHOW_TRAY_OVERFLOW {
-            toggle_system_tray_overflow(anchor_x, anchor_y);
-        } else if id >= APP_BASE_ID {
-            let idx = id - APP_BASE_ID;
-            if let Some((_, action, _)) = items.get(idx) {
-                match action {
-                    EntryAction::Window { hwnd: raw } => {
-                        let target = HWND(*raw as *mut c_void);
-                        let fg = GetForegroundWindow();
-                        if IsWindow(target).as_bool() {
-                            if target == fg && !IsIconic(target).as_bool() {
-                                let _ = ShowWindow(target, SW_MINIMIZE);
-                            } else {
-                                let _ = ShowWindow(target, SW_RESTORE);
-                                let _ = SetForegroundWindow(target);
-                            }
-                        }
-                    }
-                    EntryAction::Shortcut { path } => {
-                        let wpath = wide_null(path);
-                        let _ = ShellExecuteW(
-                            None,
-                            w!("open"),
-                            PCWSTR(wpath.as_ptr()),
-                            PCWSTR::null(),
-                            PCWSTR::null(),
-                            SW_RESTORE,
-                        );
-                    }
-                    EntryAction::StartMenu => send_win_key_combo(None),
-                    EntryAction::RecycleBin { .. } => {
-                        let _ = ShellExecuteW(
-                            None,
-                            w!("open"),
-                            w!("shell:RecycleBinFolder"),
-                            PCWSTR::null(),
-                            PCWSTR::null(),
-                            SW_RESTORE,
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn show_context_menu(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::{MF_CHECKED, MF_POPUP};
     let (cur_appearance, cur_visibility, cur_shimmer) = STATE
@@ -3018,15 +3057,48 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     let (ox, oy, ow, oh) = state.overflow_rect;
                     let (cx, cy, cw, ch) = state.cc_rect;
                     let (nx, ny, nw, nh) = state.nc_rect;
-                    if !middle && x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
-                        let screen_x = (ox + ow * 0.5) as i32;
-                        let screen_y = state.screen_h - OVERLAY_HEIGHT + oy as i32;
-                        overflow_anchor = Some((screen_x, screen_y));
+                    let (px, py, pw, ph) = state.tray_popup_rect;
+                    let in_popup = state.tray_popup_open
+                        && pw > 0.0
+                        && x >= px
+                        && x <= px + pw
+                        && y >= py
+                        && y <= py + ph;
+
+                    if !middle && in_popup {
+                        if let Some(&(_, _, _, _, id)) = state
+                            .tray_popup_items
+                            .iter()
+                            .find(|&&(ix, iy, iw, ih, _)| {
+                                x >= ix && x <= ix + iw && y >= iy && y <= iy + ih
+                            })
+                        {
+                            state.tray_popup_open = false;
+                            if id == u64::MAX {
+                                let screen_x = (ox + ow * 0.5) as i32;
+                                let screen_y = state.screen_h - OVERLAY_HEIGHT + oy as i32;
+                                overflow_anchor = Some((screen_x, screen_y));
+                            } else if let Some(entry) =
+                                state.entries.iter().find(|e| e.id == id).cloned()
+                            {
+                                let (rx, ry, _, _) = entry.hit_rect;
+                                handle_click(&mut state, rx + 2.0, ry + 2.0, false);
+                            }
+                            state.force_redraw = true;
+                        }
+                    } else if !middle && x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                        state.tray_popup_open = !state.tray_popup_open;
+                        state.force_redraw = true;
                     } else if !middle && x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
+                        state.tray_popup_open = false;
                         panel_view = Some(crate::control_panel::state::View::Controls);
+                        state.force_redraw = true;
                     } else if !middle && x >= nx && x <= nx + nw && y >= ny && y <= ny + nh {
+                        state.tray_popup_open = false;
                         panel_view = Some(crate::control_panel::state::View::Notifications);
+                        state.force_redraw = true;
                     } else {
+                        state.tray_popup_open = false;
                         handle_click(&mut state, x, y, middle);
                         state.force_redraw = true;
                     }
@@ -3043,36 +3115,39 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         WM_RBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            let mut tray_menu_anchor: Option<(i32, i32)> = None;
+            let mut toggled_tray = false;
             let mut app_menu: Option<(i32, i32, String, EntryAction)> = None;
             if let Some(m) = STATE.get() {
-                if let Ok(state) = m.try_lock() {
+                if let Ok(mut state) = m.try_lock() {
                     let (ox, oy, ow, oh) = state.overflow_rect;
                     if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
-                        tray_menu_anchor = Some((
-                            (ox + ow * 0.5) as i32,
-                            state.screen_h - OVERLAY_HEIGHT + oy as i32,
-                        ));
-                    } else if let Some(entry) = state.entries.iter().find(|e| {
-                        let (rx, ry, rw, rh) = e.hit_rect;
-                        rw > 0.0 && x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
-                    }) {
-                        let (rx, ry, rw, _) = entry.hit_rect;
-                        app_menu = Some((
-                            (rx + rw * 0.5) as i32,
-                            state.screen_h - OVERLAY_HEIGHT + ry as i32,
-                            entry.label.clone(),
-                            entry.action.clone(),
-                        ));
+                        state.tray_popup_open = !state.tray_popup_open;
+                        state.force_redraw = true;
+                        toggled_tray = true;
+                    } else {
+                        state.tray_popup_open = false;
+                        state.force_redraw = true;
+                        if let Some(entry) = state.entries.iter().find(|e| {
+                            let (rx, ry, rw, rh) = e.hit_rect;
+                            rw > 0.0 && x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                        }) {
+                            let (rx, ry, rw, _) = entry.hit_rect;
+                            app_menu = Some((
+                                (rx + rw * 0.5) as i32,
+                                state.screen_h - OVERLAY_HEIGHT + ry as i32,
+                                entry.label.clone(),
+                                entry.action.clone(),
+                            ));
+                        }
                     }
                 }
             }
-            if let Some((ax, ay)) = tray_menu_anchor {
-                show_tray_apps_menu(hwnd, ax, ay);
-            } else if let Some((ax, ay, label, action)) = app_menu {
-                show_app_context_menu(hwnd, ax, ay, &label, &action);
-            } else {
-                show_context_menu(hwnd);
+            if !toggled_tray {
+                if let Some((ax, ay, label, action)) = app_menu {
+                    show_app_context_menu(hwnd, ax, ay, &label, &action);
+                } else {
+                    show_context_menu(hwnd);
+                }
             }
             LRESULT(0)
         }
@@ -3203,6 +3278,9 @@ pub fn run_windows_dock() -> Result<(), String> {
         overflow_rect: (0.0, 0.0, 0.0, 0.0),
         cc_rect: (0.0, 0.0, 0.0, 0.0),
         nc_rect: (0.0, 0.0, 0.0, 0.0),
+        tray_popup_open: false,
+        tray_popup_rect: (0.0, 0.0, 0.0, 0.0),
+        tray_popup_items: Vec::new(),
         canvas: Canvas::new(screen_w as u32, OVERLAY_HEIGHT as u32),
         dib: DockDib::new(),
         hovered_tooltip: None,
