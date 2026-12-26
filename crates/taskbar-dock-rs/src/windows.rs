@@ -299,6 +299,7 @@ struct AppState {
     native_taskbar_hidden: bool,
     entries: Vec<DockEntry>,
     pinned_cache: Option<Vec<CachedPinned>>,
+    pinned_dir_mtime: Option<std::time::SystemTime>,
     icon_cache: HashMap<String, IconBitmap>,
     apps_anim: DockAnimationState,
     tray_anim: DockAnimationState,
@@ -421,39 +422,111 @@ fn save_custom_tray_apps(apps: &[CustomTrayApp]) {
     }
 }
 
+fn pinned_taskbar_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|appdata| {
+        PathBuf::from(appdata)
+            .join("Microsoft")
+            .join("Internet Explorer")
+            .join("Quick Launch")
+            .join("User Pinned")
+            .join("TaskBar")
+    })
+}
+
+fn detect_notch_rs_exe() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let names = [
+        "notch-rs.exe",
+        "NotchRS.exe",
+        "Notch-RS.exe",
+        "notch_rs.exe",
+    ];
+    if let Ok(exe_dir) = std::env::current_exe().and_then(|p| {
+        p.parent()
+            .map(|d| d.to_path_buf())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no parent"))
+    }) {
+        for n in names {
+            candidates.push(exe_dir.join(n));
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let base = PathBuf::from(local);
+        for n in names {
+            candidates.push(base.join("Programs").join("notch-rs").join(n));
+            candidates.push(base.join("notch-rs").join(n));
+            candidates.push(base.join("NotchRS").join(n));
+        }
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let base = PathBuf::from(profile);
+        for n in names {
+            candidates.push(base.join("notch-rs").join(n));
+            candidates.push(base.join("Downloads").join(n));
+        }
+    }
+    for n in names {
+        candidates.push(PathBuf::from("C:\\Apps").join(n));
+        candidates.push(PathBuf::from("C:\\Program Files\\NotchRS").join(n));
+    }
+    // Prefer the most recently modified executable if multiple builds exist (e.g. Downloads).
+    candidates
+        .into_iter()
+        .filter(|p| p.exists())
+        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+}
+
 fn load_custom_tray_apps(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<CustomTrayApp> {
-    let mut apps = Vec::new();
-    let Some(path) = tray_apps_config_path() else {
-        return apps;
-    };
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return apps;
-    };
-    for line in content.lines() {
-        let p = line.trim();
+    let mut apps: Vec<CustomTrayApp> = Vec::new();
+    let push_unique = |list: &mut Vec<CustomTrayApp>,
+                       cache: &mut HashMap<String, IconBitmap>,
+                       label: String,
+                       p: &str| {
         if p.is_empty()
-            || apps
+            || list
                 .iter()
-                .any(|a: &CustomTrayApp| a.path.eq_ignore_ascii_case(p))
+                .any(|a| a.path.eq_ignore_ascii_case(p) || a.label.eq_ignore_ascii_case(&label))
         {
-            continue;
+            return;
         }
         let cache_key = format!("custom-tray:{}", p.to_lowercase());
-        let icon = icon_cache.get(&cache_key).cloned().or_else(|| {
+        let icon = cache.get(&cache_key).cloned().or_else(|| {
             let bmp = extract_icon_for_path(p);
             if let Some(ref b) = bmp {
-                icon_cache.insert(cache_key.clone(), b.clone());
+                cache.insert(cache_key.clone(), b.clone());
             }
             bmp
         });
-        let id = CUSTOM_TRAY_ID_BASE + apps.len() as u64;
-        apps.push(CustomTrayApp {
+        let id = CUSTOM_TRAY_ID_BASE + list.len() as u64;
+        list.push(CustomTrayApp {
             id,
-            label: custom_app_label_from_path(p),
+            label,
             path: p.to_string(),
             icon,
         });
+    };
+
+    if let Some(path) = tray_apps_config_path() {
+        if let Ok(content) = std::fs::read_to_string(path) {
+            for line in content.lines() {
+                let p = line.trim();
+                if !p.is_empty() {
+                    push_unique(&mut apps, icon_cache, custom_app_label_from_path(p), p);
+                }
+            }
+        }
     }
+
+    // Ensure latest Notch RS and Taskbar RS are always available in the tray icon grid.
+    if let Some(notch_exe) = detect_notch_rs_exe() {
+        let p = notch_exe.to_string_lossy().to_string();
+        push_unique(&mut apps, icon_cache, "Notch RS".to_string(), &p);
+    }
+    if let Ok(self_exe) = std::env::current_exe() {
+        let p = self_exe.to_string_lossy().to_string();
+        push_unique(&mut apps, icon_cache, "Taskbar RS".to_string(), &p);
+    }
+
     apps
 }
 
@@ -1637,9 +1710,13 @@ fn refresh_entries(state: &mut AppState) {
         );
     }
 
-    if state.pinned_cache.is_none() {
+    let cur_pinned_mtime = pinned_taskbar_dir()
+        .and_then(|d| std::fs::metadata(d).ok())
+        .and_then(|m| m.modified().ok());
+    if state.pinned_cache.is_none() || cur_pinned_mtime != state.pinned_dir_mtime {
         let built = build_pinned_cache(&mut state.icon_cache);
         state.pinned_cache = Some(built);
+        state.pinned_dir_mtime = cur_pinned_mtime;
     }
 
     let pinned_len = state.pinned_cache.as_ref().map(|p| p.len()).unwrap_or(0);
@@ -3622,6 +3699,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         native_taskbar_hidden: true,
         entries: Vec::new(),
         pinned_cache: None,
+        pinned_dir_mtime: None,
         icon_cache: HashMap::new(),
         apps_anim: DockAnimationState::new(TaskbarEdge::Bottom),
         tray_anim: DockAnimationState::new(TaskbarEdge::Bottom),
