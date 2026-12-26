@@ -3078,10 +3078,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 let screen_x = (ox + ow * 0.5) as i32;
                                 let screen_y = state.screen_h - OVERLAY_HEIGHT + oy as i32;
                                 overflow_anchor = Some((screen_x, screen_y));
-                            } else if let Some(entry) =
-                                state.entries.iter().find(|e| e.id == id).cloned()
+                            } else if let Some((rx, ry, _, _)) =
+                                state.entries.iter().find(|e| e.id == id).map(|e| e.hit_rect)
                             {
-                                let (rx, ry, _, _) = entry.hit_rect;
                                 handle_click(&mut state, rx + 2.0, ry + 2.0, false);
                             }
                             state.force_redraw = true;
