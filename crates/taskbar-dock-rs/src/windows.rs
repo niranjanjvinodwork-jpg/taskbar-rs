@@ -80,6 +80,7 @@ const MENU_RESTORE_WALLPAPER: usize = 108;
 const MENU_REFRESH: usize = 103;
 const MENU_EXIT: usize = 104;
 const MENU_TOGGLE_SHIMMER: usize = 220;
+const MENU_ADD_TRAY_APP: usize = 221;
 const MENU_APP_BASE: usize = 201; // 201..=206 -> Appearance::ALL
 const MENU_VIS_BASE: usize = 211; // 211..=213 -> VisibilityMode::ALL
 
@@ -89,6 +90,16 @@ const PILL_BOTTOM_MARGIN: f32 = 8.0;
 const BASE_ICON_SIZE: f32 = 38.0;
 const BASE_ITEM_SLOT: f32 = 48.0;
 const RECYCLE_BIN_ID: u64 = 9_999;
+const TRAY_CELL_HIDDEN_ICONS: u64 = u64::MAX;
+const TRAY_CELL_ADD_APP: u64 = u64::MAX - 1;
+const CUSTOM_TRAY_ID_BASE: u64 = 50_000;
+
+struct CustomTrayApp {
+    id: u64,
+    label: String,
+    path: String,
+    icon: Option<IconBitmap>,
+}
 
 #[derive(Clone)]
 struct PreviewCard {
@@ -298,6 +309,7 @@ struct AppState {
     tray_popup_open: bool,
     tray_popup_rect: (f32, f32, f32, f32),
     tray_popup_items: Vec<(f32, f32, f32, f32, u64)>,
+    custom_tray_apps: Vec<CustomTrayApp>,
     canvas: Canvas,
     dib: DockDib,
     hovered_tooltip: Option<(String, f32, f32)>,
@@ -380,6 +392,191 @@ fn save_look_prefs(appearance: Appearance, visibility: VisibilityMode, shimmer: 
         );
         let _ = std::fs::write(path, body);
     }
+}
+
+fn tray_apps_config_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("TaskbarRS").join("tray_apps.cfg"))
+}
+
+fn custom_app_label_from_path(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("App")
+        .to_string()
+}
+
+fn save_custom_tray_apps(apps: &[CustomTrayApp]) {
+    if let Some(path) = tray_apps_config_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let body = apps
+            .iter()
+            .map(|a| a.path.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let _ = std::fs::write(path, body);
+    }
+}
+
+fn load_custom_tray_apps(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<CustomTrayApp> {
+    let mut apps = Vec::new();
+    let Some(path) = tray_apps_config_path() else {
+        return apps;
+    };
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return apps;
+    };
+    for line in content.lines() {
+        let p = line.trim();
+        if p.is_empty()
+            || apps
+                .iter()
+                .any(|a: &CustomTrayApp| a.path.eq_ignore_ascii_case(p))
+        {
+            continue;
+        }
+        let cache_key = format!("custom-tray:{}", p.to_lowercase());
+        let icon = icon_cache.get(&cache_key).cloned().or_else(|| {
+            let bmp = extract_icon_for_path(p);
+            if let Some(ref b) = bmp {
+                icon_cache.insert(cache_key.clone(), b.clone());
+            }
+            bmp
+        });
+        let id = CUSTOM_TRAY_ID_BASE + apps.len() as u64;
+        apps.push(CustomTrayApp {
+            id,
+            label: custom_app_label_from_path(p),
+            path: p.to_string(),
+            icon,
+        });
+    }
+    apps
+}
+
+fn add_custom_tray_app(state: &mut AppState, path: String) {
+    let p = path.trim();
+    if p.is_empty()
+        || state
+            .custom_tray_apps
+            .iter()
+            .any(|a| a.path.eq_ignore_ascii_case(p))
+    {
+        return;
+    }
+    let cache_key = format!("custom-tray:{}", p.to_lowercase());
+    let icon = state.icon_cache.get(&cache_key).cloned().or_else(|| {
+        let bmp = extract_icon_for_path(p);
+        if let Some(ref b) = bmp {
+            state.icon_cache.insert(cache_key.clone(), b.clone());
+        }
+        bmp
+    });
+    let next_id = state
+        .custom_tray_apps
+        .iter()
+        .map(|a| a.id)
+        .max()
+        .map(|m| m + 1)
+        .unwrap_or(CUSTOM_TRAY_ID_BASE);
+    state.custom_tray_apps.push(CustomTrayApp {
+        id: next_id,
+        label: custom_app_label_from_path(p),
+        path: p.to_string(),
+        icon,
+    });
+    save_custom_tray_apps(&state.custom_tray_apps);
+    state.tray_popup_open = true;
+    state.force_redraw = true;
+}
+
+#[repr(C)]
+struct OpenFileNameW {
+    l_struct_size: u32,
+    hwnd_owner: HWND,
+    h_instance: HINSTANCE,
+    lpstr_filter: PCWSTR,
+    lpstr_custom_filter: *mut u16,
+    n_max_cust_filter: u32,
+    n_filter_index: u32,
+    lpstr_file: *mut u16,
+    n_max_file: u32,
+    lpstr_file_title: *mut u16,
+    n_max_file_title: u32,
+    lpstr_initial_dir: PCWSTR,
+    lpstr_title: PCWSTR,
+    flags: u32,
+    n_file_offset: u16,
+    n_file_extension: u16,
+    lpstr_def_ext: PCWSTR,
+    l_cust_data: LPARAM,
+    lpfn_hook: *const c_void,
+    lp_template_name: PCWSTR,
+    pv_reserved: *mut c_void,
+    dw_reserved: u32,
+    flags_ex: u32,
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    fn GetOpenFileNameW(ofn: *mut OpenFileNameW) -> i32;
+}
+
+/// Open the native Windows File Explorer picker to choose an `.exe`, `.lnk`, or script to add
+/// to the Muelle tray icon grid. Must be called strictly outside the `STATE` mutex lock.
+fn pick_app_from_file_explorer(owner: HWND) -> Option<String> {
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+
+    let filter: Vec<u16> =
+        "Apps & Shortcuts (*.exe;*.lnk;*.bat;*.cmd;*.msc)\0*.exe;*.lnk;*.bat;*.cmd;*.msc\0All Files (*.*)\0*.*\0\0"
+            .encode_utf16()
+            .collect();
+    let title = wide_null("Add App to Tray");
+    let mut file_buf = vec![0u16; 1024];
+
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: owner,
+        h_instance: HINSTANCE::default(),
+        lpstr_filter: PCWSTR(filter.as_ptr()),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: PCWSTR::null(),
+        lpstr_title: PCWSTR(title.as_ptr()),
+        flags: OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: PCWSTR::null(),
+        l_cust_data: LPARAM(0),
+        lpfn_hook: std::ptr::null(),
+        lp_template_name: PCWSTR::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    unsafe {
+        if GetOpenFileNameW(&mut ofn) != 0 {
+            let len = file_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(file_buf.len());
+            if len > 0 {
+                return Some(String::from_utf16_lossy(&file_buf[..len]));
+            }
+        }
+    }
+    None
 }
 
 fn read_system_light_mode() -> bool {
@@ -2348,7 +2545,8 @@ fn render_and_present(state: &mut AppState) {
             .filter(|(_, e)| !matches!(e.action, EntryAction::StartMenu))
             .map(|(i, _)| i)
             .collect();
-        let total_cells = app_indices.len() + 1; // +1 for native Windows hidden tray icons (^)
+        let custom_len = state.custom_tray_apps.len();
+        let total_cells = app_indices.len() + custom_len + 2; // +1 for Add App (+), +1 for Hidden Icons (^)
         let cols = if total_cells <= 4 {
             total_cells.max(1)
         } else if total_cells <= 8 {
@@ -2439,6 +2637,48 @@ fn render_and_present(state: &mut AppState) {
                 state
                     .tray_popup_items
                     .push((cx0, cy0, cell, cell, entry.id));
+            } else if slot_i < app_indices.len() + custom_len {
+                let c_idx = slot_i - app_indices.len();
+                let custom = &state.custom_tray_apps[c_idx];
+                if let Some(ref bmp) = custom.icon {
+                    state.canvas.blit_icon_bilinear(bmp, ix, iy, icon_s, icon_s);
+                } else {
+                    state.canvas.draw_rounded_rect(
+                        ix + 2.0,
+                        iy + 2.0,
+                        icon_s - 4.0,
+                        icon_s - 4.0,
+                        7.0,
+                        (125, 211, 252, 225),
+                    );
+                }
+                if is_hov {
+                    let lbl = if custom.label.chars().count() > 28 {
+                        let s: String = custom.label.chars().take(27).collect();
+                        format!("{s}…")
+                    } else {
+                        custom.label.clone()
+                    };
+                    state.hovered_tooltip = Some((lbl, cx0 + cell * 0.5, cy0 - 6.0));
+                }
+                state
+                    .tray_popup_items
+                    .push((cx0, cy0, cell, cell, custom.id));
+            } else if slot_i == app_indices.len() + custom_len {
+                // "+" tile: browse File Explorer to add an app to the tray.
+                state
+                    .canvas
+                    .draw_plus_icon(cx0 + cell * 0.5, cy0 + cell * 0.5, 18.0, palette.text);
+                if is_hov {
+                    state.hovered_tooltip = Some((
+                        "Add App from File Explorer…".to_string(),
+                        cx0 + cell * 0.5,
+                        cy0 - 6.0,
+                    ));
+                }
+                state
+                    .tray_popup_items
+                    .push((cx0, cy0, cell, cell, TRAY_CELL_ADD_APP));
             } else {
                 // Native Windows hidden tray icons overflow trigger inside the grid.
                 state.canvas.draw_chevron_up_icon(
@@ -2456,7 +2696,7 @@ fn render_and_present(state: &mut AppState) {
                 }
                 state
                     .tray_popup_items
-                    .push((cx0, cy0, cell, cell, u64::MAX));
+                    .push((cx0, cy0, cell, cell, TRAY_CELL_HIDDEN_ICONS));
             }
         }
     }
@@ -2896,6 +3136,12 @@ fn show_context_menu(hwnd: HWND) {
         let _ = AppendMenuW(
             menu,
             MF_STRING,
+            MENU_ADD_TRAY_APP,
+            w!("Add App from File Explorer to Tray…"),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
             MENU_SHOW_TRAY_OVERFLOW,
             w!("Show Hidden Tray Icons (^)"),
         );
@@ -2984,6 +3230,15 @@ fn show_context_menu(hwnd: HWND) {
                     }
                 }
             }
+            MENU_ADD_TRAY_APP => {
+                if let Some(picked) = pick_app_from_file_explorer(hwnd) {
+                    if let Some(m) = STATE.get() {
+                        if let Ok(mut s) = m.lock() {
+                            add_custom_tray_app(&mut s, picked);
+                        }
+                    }
+                }
+            }
             MENU_SHOW_TRAY_OVERFLOW => {
                 toggle_system_tray_overflow(pt.x, pt.y);
             }
@@ -3052,6 +3307,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             let middle = msg == WM_MBUTTONDOWN;
             let mut panel_view: Option<crate::control_panel::state::View> = None;
             let mut overflow_anchor: Option<(i32, i32)> = None;
+            let mut open_picker = false;
+            let mut launch_custom_path: Option<String> = None;
             if let Some(m) = STATE.get() {
                 if let Ok(mut state) = m.try_lock() {
                     let (ox, oy, ow, oh) = state.overflow_rect;
@@ -3074,10 +3331,16 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             })
                         {
                             state.tray_popup_open = false;
-                            if id == u64::MAX {
+                            if id == TRAY_CELL_HIDDEN_ICONS {
                                 let screen_x = (ox + ow * 0.5) as i32;
                                 let screen_y = state.screen_h - OVERLAY_HEIGHT + oy as i32;
                                 overflow_anchor = Some((screen_x, screen_y));
+                            } else if id == TRAY_CELL_ADD_APP {
+                                open_picker = true;
+                            } else if let Some(custom) =
+                                state.custom_tray_apps.iter().find(|a| a.id == id)
+                            {
+                                launch_custom_path = Some(custom.path.clone());
                             } else if let Some((rx, ry, _, _)) =
                                 state.entries.iter().find(|e| e.id == id).map(|e| e.hit_rect)
                             {
@@ -3103,8 +3366,29 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                 }
             }
-            // Open/close native tray overflow or Control Panel RS strictly outside the STATE mutex lock!
-            if let Some((ax, ay)) = overflow_anchor {
+            // Open File Explorer picker, launch custom app, native tray overflow, or Control Panel RS
+            // strictly outside the STATE mutex lock!
+            if open_picker {
+                if let Some(picked) = pick_app_from_file_explorer(hwnd) {
+                    if let Some(m) = STATE.get() {
+                        if let Ok(mut s) = m.lock() {
+                            add_custom_tray_app(&mut s, picked);
+                        }
+                    }
+                }
+            } else if let Some(path) = launch_custom_path {
+                let wpath = wide_null(&path);
+                unsafe {
+                    let _ = ShellExecuteW(
+                        None,
+                        w!("open"),
+                        PCWSTR(wpath.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_RESTORE,
+                    );
+                }
+            } else if let Some((ax, ay)) = overflow_anchor {
                 toggle_system_tray_overflow(ax, ay);
             } else if let Some(view) = panel_view {
                 crate::windows_panel::toggle_panel(view);
@@ -3115,11 +3399,39 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut toggled_tray = false;
+            let mut custom_menu: Option<(i32, i32, u64, String, String)> = None;
             let mut app_menu: Option<(i32, i32, String, EntryAction)> = None;
             if let Some(m) = STATE.get() {
                 if let Ok(mut state) = m.try_lock() {
                     let (ox, oy, ow, oh) = state.overflow_rect;
-                    if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
+                    let (px, py, pw, ph) = state.tray_popup_rect;
+                    let in_popup = state.tray_popup_open
+                        && pw > 0.0
+                        && x >= px
+                        && x <= px + pw
+                        && y >= py
+                        && y <= py + ph;
+                    if in_popup {
+                        if let Some(&(ix, iy, iw, _, id)) = state
+                            .tray_popup_items
+                            .iter()
+                            .find(|&&(ix, iy, iw, ih, _)| {
+                                x >= ix && x <= ix + iw && y >= iy && y <= iy + ih
+                            })
+                        {
+                            if let Some(custom) = state.custom_tray_apps.iter().find(|a| a.id == id)
+                            {
+                                custom_menu = Some((
+                                    (ix + iw * 0.5) as i32,
+                                    state.screen_h - OVERLAY_HEIGHT + iy as i32,
+                                    custom.id,
+                                    custom.label.clone(),
+                                    custom.path.clone(),
+                                ));
+                                toggled_tray = true;
+                            }
+                        }
+                    } else if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
                         state.tray_popup_open = !state.tray_popup_open;
                         state.force_redraw = true;
                         toggled_tray = true;
@@ -3141,7 +3453,47 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                 }
             }
-            if !toggled_tray {
+            if let Some((ax, ay, cid, label, path)) = custom_menu {
+                const CMD_OPEN: usize = 7001;
+                const CMD_REMOVE: usize = 7002;
+                unsafe {
+                    if let Ok(menu) = CreatePopupMenu() {
+                        let open_txt = wide_null(&format!("Open {label}"));
+                        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, PCWSTR(open_txt.as_ptr()));
+                        let _ = AppendMenuW(menu, MF_STRING, CMD_REMOVE, w!("Remove from Tray"));
+                        let _ = SetForegroundWindow(hwnd);
+                        let cmd = TrackPopupMenu(
+                            menu,
+                            TPM_RETURNCMD | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+                            ax,
+                            ay,
+                            0,
+                            hwnd,
+                            None,
+                        );
+                        let _ = DestroyMenu(menu);
+                        if cmd.0 as usize == CMD_OPEN {
+                            let wpath = wide_null(&path);
+                            let _ = ShellExecuteW(
+                                None,
+                                w!("open"),
+                                PCWSTR(wpath.as_ptr()),
+                                PCWSTR::null(),
+                                PCWSTR::null(),
+                                SW_RESTORE,
+                            );
+                        } else if cmd.0 as usize == CMD_REMOVE {
+                            if let Some(m) = STATE.get() {
+                                if let Ok(mut s) = m.lock() {
+                                    s.custom_tray_apps.retain(|a| a.id != cid);
+                                    save_custom_tray_apps(&s.custom_tray_apps);
+                                    s.force_redraw = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if !toggled_tray {
                 if let Some((ax, ay, label, action)) = app_menu {
                     show_app_context_menu(hwnd, ax, ay, &label, &action);
                 } else {
@@ -3280,6 +3632,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         tray_popup_open: false,
         tray_popup_rect: (0.0, 0.0, 0.0, 0.0),
         tray_popup_items: Vec::new(),
+        custom_tray_apps: Vec::new(),
         canvas: Canvas::new(screen_w as u32, OVERLAY_HEIGHT as u32),
         dib: DockDib::new(),
         hovered_tooltip: None,
@@ -3302,6 +3655,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         timer_fast: false,
     };
 
+    initial_state.custom_tray_apps = load_custom_tray_apps(&mut initial_state.icon_cache);
     refresh_entries(&mut initial_state);
     render_and_present(&mut initial_state);
 

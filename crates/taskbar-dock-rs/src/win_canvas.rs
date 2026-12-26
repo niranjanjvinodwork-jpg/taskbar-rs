@@ -617,6 +617,17 @@ impl Canvas {
         }
     }
 
+    /// Draw a crisp rounded plus (`+`) icon for adding an app from File Explorer to the tray.
+    pub fn draw_plus_icon(&mut self, cx: f32, cy: f32, size: f32, rgba: (u8, u8, u8, u8)) {
+        let arm = size * 0.68;
+        let thick = (size * 0.13).max(2.0);
+        let r = thick * 0.5;
+        // Horizontal bar
+        self.draw_rounded_rect(cx - arm * 0.5, cy - thick * 0.5, arm, thick, r, rgba);
+        // Vertical bar
+        self.draw_rounded_rect(cx - thick * 0.5, cy - arm * 0.5, thick, arm, r, rgba);
+    }
+
     /// Render a Muelle-style glass pill with exact tint, optional 6-stop optical meniscus coating,
     /// top sheen, optional 4.8s shimmer sweep, inner refractive bevel, and outer specular rim.
     #[allow(clippy::too_many_arguments)]
@@ -927,6 +938,18 @@ mod tests {
         let peak_y = (16.0f32 - 16.0 * 0.18).round() as usize;
         let peak = c.pixels[peak_y * 32 + 16];
         assert!(((peak >> 24) & 0xFF) > 120, "chevron peak should be opaque");
+        assert_eq!(c.pixels[0], 0, "corner should stay transparent");
+    }
+
+    #[test]
+    fn plus_icon_renders_center_pixel() {
+        let mut c = Canvas::new(32, 32);
+        c.draw_plus_icon(16.0, 16.0, 18.0, (255, 255, 255, 255));
+        let center = c.pixels[16 * 32 + 16];
+        assert!(
+            ((center >> 24) & 0xFF) > 200,
+            "plus center should be opaque"
+        );
         assert_eq!(c.pixels[0], 0, "corner should stay transparent");
     }
 
