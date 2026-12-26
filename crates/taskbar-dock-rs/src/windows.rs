@@ -1145,10 +1145,6 @@ fn build_pinned_cache(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<Cache
                     .unwrap_or("App")
                     .to_string();
                 let lower_name = name.to_lowercase();
-                // User requested removing File Explorer from the taskbar in favor of LiteFiles.
-                if lower_name.contains("file explorer") || lower_name == "explorer" {
-                    continue;
-                }
                 let path_str = path.to_string_lossy().to_string();
                 let cache_key = format!("lnk:{}", path_str.to_lowercase());
                 let icon = if let Some(cached) = icon_cache.get(&cache_key) {
@@ -1172,58 +1168,23 @@ fn build_pinned_cache(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<Cache
         }
     }
 
-    // Pin LiteFiles right after Start in place of File Explorer.
-    if !seen_keys.iter().any(|k| k.contains("litefiles")) {
-        let mut litefiles_candidates: Vec<PathBuf> = Vec::new();
-        if let Ok(exe_dir) = std::env::current_exe().and_then(|p| {
-            p.parent()
-                .map(|d| d.to_path_buf())
-                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no parent"))
-        }) {
-            litefiles_candidates.push(exe_dir.join("litefiles.exe"));
-            litefiles_candidates.push(exe_dir.join("LiteFiles.exe"));
-        }
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let base = PathBuf::from(local);
-            litefiles_candidates.push(
-                base.join("Programs")
-                    .join("litefiles")
-                    .join("litefiles.exe"),
-            );
-            litefiles_candidates.push(base.join("litefiles").join("litefiles.exe"));
-        }
-        if let Ok(profile) = std::env::var("USERPROFILE") {
-            let base = PathBuf::from(profile);
-            litefiles_candidates.push(base.join("litefiles").join("litefiles.exe"));
-            litefiles_candidates.push(base.join("Downloads").join("litefiles.exe"));
-            litefiles_candidates.push(base.join("Downloads").join("LiteFiles.exe"));
-        }
-        litefiles_candidates.push(PathBuf::from("C:\\Apps\\litefiles.exe"));
-        litefiles_candidates.push(PathBuf::from("C:\\Program Files\\LiteFiles\\litefiles.exe"));
-
-        let existing_exe = litefiles_candidates.iter().find(|p| p.exists());
-        let cache_key = "app:litefiles".to_string();
-        let icon = if let Some(exe_path) = existing_exe {
-            let p_str = exe_path.to_string_lossy().to_string();
-            icon_cache.get(&cache_key).cloned().or_else(|| {
-                let bmp = extract_icon_for_path(&p_str);
-                if let Some(ref b) = bmp {
-                    icon_cache.insert(cache_key.clone(), b.clone());
-                }
-                bmp
-            })
-        } else {
-            None
-        };
-        let launch_target = existing_exe
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "litefiles.exe".to_string());
+    // Ensure File Explorer is pinned right after Start if not already in User Pinned\TaskBar.
+    if !seen_keys.iter().any(|k| k.contains("explorer")) {
+        let explorer_path = "C:\\Windows\\explorer.exe";
+        let cache_key = "app:file-explorer".to_string();
+        let icon = icon_cache.get(&cache_key).cloned().or_else(|| {
+            let loaded = extract_icon_for_path(explorer_path);
+            if let Some(ref bmp) = loaded {
+                icon_cache.insert(cache_key.clone(), bmp.clone());
+            }
+            loaded
+        });
         pinned.insert(
             0,
             CachedPinned {
                 id: 2,
-                label: "LiteFiles".to_string(),
-                path: launch_target,
+                label: "File Explorer".to_string(),
+                path: explorer_path.to_string(),
                 icon,
             },
         );
@@ -1366,7 +1327,7 @@ fn refresh_entries(state: &mut AppState) {
         };
 
         // Match running window to pinned shortcut safely:
-        // Prevent browser tabs (e.g. Chrome tab containing "Dell Update" or "LiteFiles") from hijacking
+        // Prevent browser tabs (e.g. Chrome tab containing "Dell Update") from hijacking
         // non-browser pinned entries and replacing their icons with a duplicate Chrome icon.
         let lower_title = title.to_lowercase();
         let lower_exe = exe.as_deref().unwrap_or("").to_lowercase();
@@ -1389,12 +1350,10 @@ fn refresh_entries(state: &mut AppState) {
             let exe_matches = !exe_file.is_empty() && lower_exe.contains(&pl);
             let title_matches = (!is_browser_exe || pinned_is_browser)
                 && !pl.contains("dell update")
-                && !pl.contains("litefiles")
                 && lower_title.contains(&pl);
             exe_matches
                 || title_matches
                 || (pl.contains("dell update") && exe_file.contains("dell"))
-                || (pl.contains("litefiles") && exe_file.contains("litefiles"))
         }) {
             let pinned = &mut entries[idx];
             pinned.action = EntryAction::Window {
@@ -1403,8 +1362,7 @@ fn refresh_entries(state: &mut AppState) {
             pinned.is_running = true;
             pinned.is_active = hwnd == fg;
             let keep_dell_icon = pinned.id == 4 && !exe_file.contains("dell");
-            let keep_litefiles_icon = pinned.id == 2 && !exe_file.contains("litefiles");
-            if !keep_dell_icon && !keep_litefiles_icon {
+            if !keep_dell_icon {
                 pinned.label = title;
                 if icon.is_some() {
                     pinned.icon = icon;
@@ -1741,12 +1699,6 @@ fn render_and_present(state: &mut AppState) {
             state
                 .canvas
                 .blit_icon_bilinear(bmp, draw_x, draw_y, size, size);
-        } else if entry.label.eq_ignore_ascii_case("LiteFiles") {
-            state.canvas.draw_litefiles_icon(
-                draw_x + size * 0.06,
-                draw_y + size * 0.06,
-                size * 0.88,
-            );
         } else if entry.label.eq_ignore_ascii_case("Dell Update") {
             state.canvas.draw_dell_update_icon(
                 draw_x + size * 0.08,
