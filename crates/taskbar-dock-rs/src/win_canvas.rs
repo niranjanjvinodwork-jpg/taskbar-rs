@@ -628,6 +628,50 @@ impl Canvas {
         self.draw_rounded_rect(cx - thick * 0.5, cy - arm * 0.5, thick, arm, r, rgba);
     }
 
+    /// Draw a crisp anti-aliased close (`×`) icon for preview card close buttons.
+    pub fn draw_close_icon(&mut self, cx: f32, cy: f32, size: f32, rgba: (u8, u8, u8, u8)) {
+        let half = size * 0.34;
+        let stroke = (size * 0.14).max(1.4);
+        let a0 = (cx - half, cy - half);
+        let a1 = (cx + half, cy + half);
+        let b0 = (cx + half, cy - half);
+        let b1 = (cx - half, cy + half);
+
+        let min_x = (cx - half - stroke - 2.0).floor().max(0.0) as i32;
+        let max_x = (cx + half + stroke + 2.0)
+            .ceil()
+            .min(self.width as f32 - 1.0) as i32;
+        let min_y = (cy - half - stroke - 2.0).floor().max(0.0) as i32;
+        let max_y = (cy + half + stroke + 2.0)
+            .ceil()
+            .min(self.height as f32 - 1.0) as i32;
+
+        let seg_dist = |px: f32, py: f32, a: (f32, f32), b: (f32, f32)| -> f32 {
+            let abx = b.0 - a.0;
+            let aby = b.1 - a.1;
+            let apx = px - a.0;
+            let apy = py - a.1;
+            let denom = (abx * abx + aby * aby).max(1e-5);
+            let t = ((apx * abx + apy * aby) / denom).clamp(0.0, 1.0);
+            let dx = apx - abx * t;
+            let dy = apy - aby * t;
+            (dx * dx + dy * dy).sqrt()
+        };
+
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let px = x as f32 + 0.5;
+                let py = y as f32 + 0.5;
+                let d = seg_dist(px, py, a0, a1).min(seg_dist(px, py, b0, b1));
+                let cov = (stroke * 0.5 + 0.65 - d).clamp(0.0, 1.0);
+                if cov > 0.01 {
+                    let a = (rgba.3 as f32 * cov).round() as u8;
+                    self.blend_pixel(x, y, rgba.2, rgba.1, rgba.0, a);
+                }
+            }
+        }
+    }
+
     /// Render a Muelle-style glass pill with exact tint, optional 6-stop optical meniscus coating,
     /// top sheen, optional 4.8s shimmer sweep, inner refractive bevel, and outer specular rim.
     #[allow(clippy::too_many_arguments)]
@@ -949,6 +993,18 @@ mod tests {
         assert!(
             ((center >> 24) & 0xFF) > 200,
             "plus center should be opaque"
+        );
+        assert_eq!(c.pixels[0], 0, "corner should stay transparent");
+    }
+
+    #[test]
+    fn close_icon_renders_center_pixel() {
+        let mut c = Canvas::new(32, 32);
+        c.draw_close_icon(16.0, 16.0, 14.0, (255, 255, 255, 255));
+        let center = c.pixels[16 * 32 + 16];
+        assert!(
+            ((center >> 24) & 0xFF) > 200,
+            "close icon center should be opaque"
         );
         assert_eq!(c.pixels[0], 0, "corner should stay transparent");
     }

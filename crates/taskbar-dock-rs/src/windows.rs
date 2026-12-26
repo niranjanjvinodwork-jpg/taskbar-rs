@@ -318,6 +318,7 @@ struct AppState {
     hovered_previews: Vec<PreviewCard>,
     preview_anchor: (f32, f32),
     preview_rects: Vec<(f32, f32, f32, f32, isize)>,
+    preview_close_rects: Vec<(f32, f32, f32, f32, isize)>,
     hover_app_id: Option<u64>,
     hover_started_at: Option<std::time::Instant>,
     preview_cache: HashMap<isize, (std::time::Instant, IconBitmap)>,
@@ -2333,6 +2334,7 @@ fn render_and_present(state: &mut AppState) {
             state.hover_app_id = None;
             state.hover_started_at = None;
             state.preview_rects.clear();
+            state.preview_close_rects.clear();
             state
                 .preview_cache
                 .retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(10));
@@ -2556,6 +2558,7 @@ fn render_and_present(state: &mut AppState) {
 
     // Draw Muelle Liquid Glass preview strip showing ALL open windows for the hovered app.
     state.preview_rects.clear();
+    state.preview_close_rects.clear();
     let mut preview_boxes: Vec<(String, &'static str, i32, i32, i32, i32)> = Vec::new();
     if !state.hovered_previews.is_empty() {
         let count = state.hovered_previews.len();
@@ -2593,12 +2596,23 @@ fn render_and_present(state: &mut AppState) {
                 card_hov || card.is_active,
                 None,
             );
-            // Header mini icon & active status dot.
+            // Header mini icon, active status dot, and clickable close (×) button.
             if let Some(ref bmp) = card.icon {
                 state
                     .canvas
                     .blit_icon_bilinear(bmp, px + 11.0, py + 8.0, 18.0, 18.0);
             }
+            let close_sz = 20.0f32;
+            let close_x = px + pw - close_sz - 7.0;
+            let close_y = py + 7.0;
+            let close_hov = local_x >= close_x
+                && local_x <= close_x + close_sz
+                && local_y >= close_y
+                && local_y <= close_y + close_sz;
+            state
+                .preview_close_rects
+                .push((close_x, close_y, close_sz, close_sz, card.hwnd));
+
             let dot_col = if card.is_active {
                 (96, 205, 255, 255)
             } else {
@@ -2606,7 +2620,37 @@ fn render_and_present(state: &mut AppState) {
             };
             state
                 .canvas
-                .draw_rounded_rect(px + pw - 17.0, py + 13.0, 7.0, 7.0, 3.5, dot_col);
+                .draw_rounded_rect(close_x - 12.0, py + 13.5, 6.0, 6.0, 3.0, dot_col);
+
+            let close_bg = if close_hov {
+                (239, 68, 68, 225)
+            } else if card_hov {
+                if palette.light {
+                    (0, 0, 0, 26)
+                } else {
+                    (255, 255, 255, 34)
+                }
+            } else {
+                if palette.light {
+                    (0, 0, 0, 14)
+                } else {
+                    (255, 255, 255, 20)
+                }
+            };
+            state
+                .canvas
+                .draw_rounded_rect(close_x, close_y, close_sz, close_sz, 6.0, close_bg);
+            let x_col = if close_hov {
+                (255, 255, 255, 255)
+            } else {
+                palette.text
+            };
+            state.canvas.draw_close_icon(
+                close_x + close_sz * 0.5,
+                close_y + close_sz * 0.5,
+                11.0,
+                x_col,
+            );
             // Inner live preview frame.
             let ix = px + 9.0;
             let iy = py + 33.0;
@@ -2906,10 +2950,10 @@ fn render_and_present(state: &mut AppState) {
                 &title,
                 px + 34,
                 py + 5,
-                pw - 56,
+                pw - 78,
                 25,
                 time_col,
-                (DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
+                (DT_SINGLELINE | DT_VCENTER).0,
             );
             draw_text_cached(
                 hdc_mem,
@@ -3440,6 +3484,17 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         && x <= px + pw
                         && y >= py
                         && y <= py + ph;
+                    let clicked_close = if !middle {
+                        state
+                            .preview_close_rects
+                            .iter()
+                            .find(|&&(rx, ry, rw, rh, _)| {
+                                x >= rx && x <= rx + rw && y >= ry && y <= ry + rh
+                            })
+                            .map(|&(_, _, _, _, wh)| wh)
+                    } else {
+                        None
+                    };
                     let clicked_preview = state
                         .preview_rects
                         .iter()
@@ -3448,7 +3503,24 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         })
                         .map(|&(_, _, _, _, wh)| wh);
 
-                    if let Some(wh) = clicked_preview {
+                    if let Some(wh) = clicked_close {
+                        let target = HWND(wh as *mut c_void);
+                        unsafe {
+                            if IsWindow(target).as_bool() {
+                                let _ = PostMessageW(target, WM_CLOSE, WPARAM(0), LPARAM(0));
+                            }
+                        }
+                        state.hovered_previews.retain(|c| c.hwnd != wh);
+                        state.preview_cache.remove(&wh);
+                        state.preview_rects.clear();
+                        state.preview_close_rects.clear();
+                        if state.hovered_previews.is_empty() {
+                            state.hover_app_id = None;
+                            state.hover_started_at = None;
+                        }
+                        refresh_entries(&mut state);
+                        state.force_redraw = true;
+                    } else if let Some(wh) = clicked_preview {
                         let target = HWND(wh as *mut c_void);
                         unsafe {
                             if IsWindow(target).as_bool() {
@@ -3467,6 +3539,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         }
                         state.hovered_previews.clear();
                         state.preview_rects.clear();
+                        state.preview_close_rects.clear();
                         state.hover_app_id = None;
                         state.hover_started_at = None;
                         state.force_redraw = true;
@@ -3788,6 +3861,7 @@ pub fn run_windows_dock() -> Result<(), String> {
         hovered_previews: Vec::new(),
         preview_anchor: (0.0, 0.0),
         preview_rects: Vec::new(),
+        preview_close_rects: Vec::new(),
         hover_app_id: None,
         hover_started_at: None,
         preview_cache: HashMap::new(),
