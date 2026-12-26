@@ -2,17 +2,22 @@ pub mod animation;
 pub mod classify;
 pub mod pill;
 pub mod settings;
+pub mod theme;
 
 pub use animation::{
-    calculate_scale, compute_transform_origin, DockAnimationState, HostSignature, IconTransform,
-    TaskbarItem, BOUNCE_PERIOD_MS, BOUNCE_SCALE_AMOUNT, BOUNCE_TRANSLATE_Y,
-    DIRTY_CHECK_INTERVAL_MS, MOUSE_STOP_THRESHOLD,
+    calculate_scale, compute_transform_origin, elastic_falloff, elastic_falloff_integral,
+    DockAnimationState, HostSignature, IconTransform, TaskbarItem, BOUNCE_PERIOD_MS,
+    BOUNCE_SCALE_AMOUNT, BOUNCE_TRANSLATE_Y, DIRTY_CHECK_INTERVAL_MS, MOUSE_STOP_THRESHOLD,
 };
 pub use classify::{classify_button, should_animate_button, ButtonKind};
 pub use pill::{PillBounds, TaskbarPillFrame};
 pub use settings::{
     AnimationCurve, DockSettings, ExcludeSystemButtonsMode, PillStyle, TaskbarEdge,
     TrayPillSettings,
+};
+pub use theme::{
+    sample_gradient, Appearance, Material, MuellePalette, Rgba, VisibilityMode, LENS_BEVEL_DARK,
+    LENS_BEVEL_LIGHT, LENS_COATING_DARK, LENS_COATING_LIGHT,
 };
 
 #[cfg(test)]

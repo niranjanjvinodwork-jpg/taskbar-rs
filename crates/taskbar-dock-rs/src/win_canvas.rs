@@ -616,6 +616,236 @@ impl Canvas {
             }
         }
     }
+
+    /// Render a Muelle-style glass pill with exact tint, optional 6-stop optical meniscus coating,
+    /// top sheen, optional 4.8s shimmer sweep, inner refractive bevel, and outer specular rim.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_muelle_glass_pill(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        palette: &dock_anim_core::MuellePalette,
+        hovered: bool,
+        shimmer_phase: Option<f32>,
+    ) {
+        if w <= 1.0 || h <= 1.0 {
+            return;
+        }
+        let spread = if hovered { 12.0 } else { 9.0 };
+        self.draw_pill_shadow(x, y, w, h, radius, spread);
+
+        let min_x = (x - 2.0).floor().max(0.0) as i32;
+        let max_x = (x + w + 2.0).ceil().min(self.width as f32 - 1.0) as i32;
+        let min_y = (y - 2.0).floor().max(0.0) as i32;
+        let max_y = (y + h + 2.0).ceil().min(self.height as f32 - 1.0) as i32;
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+        let hw = w * 0.5;
+        let hh = h * 0.5;
+        let r = radius.min(hw).min(hh);
+
+        let hover_boost = if hovered { 18i32 } else { 0 };
+        let rim_top = (palette.rim[0] as i32 + hover_boost).min(255) as f32;
+        let rim_bottom = (palette.rim[2] as i32 + hover_boost / 2).min(255) as f32;
+        let rim_side = (palette.rim[1] as i32 + hover_boost / 2).min(255) as f32;
+        let rim_rgb = if hovered && !palette.light {
+            (180u8, 224u8, 255u8)
+        } else {
+            (255u8, 255u8, 255u8)
+        };
+        let lens_stops = palette.lens_coating();
+        let bevel_stops = palette.lens_bevel();
+        let sheen_falloff = if palette.lens { 0.14 } else { 0.55 };
+
+        for py in min_y..=max_y {
+            let fy = py as f32 + 0.5;
+            let ty = ((fy - y) / h).clamp(0.0, 1.0);
+            let lens_col = if palette.lens {
+                Some(dock_anim_core::sample_gradient(lens_stops, ty))
+            } else {
+                None
+            };
+            let bevel_col = if palette.lens {
+                Some(dock_anim_core::sample_gradient(bevel_stops, ty))
+            } else {
+                None
+            };
+            let sheen_a = if palette.sheen > 0 && ty < sheen_falloff {
+                (palette.sheen as f32 * (1.0 - ty / sheen_falloff)).round() as u8
+            } else {
+                0
+            };
+
+            for px in min_x..=max_x {
+                let fx = px as f32 + 0.5;
+                let d = Self::rounded_rect_sdf(fx, fy, cx, cy, hw, hh, r);
+                let fill_cov = (0.5 - d).clamp(0.0, 1.0);
+                if fill_cov <= 0.001 {
+                    continue;
+                }
+
+                // 1. Base material tint.
+                let base_a = (palette.tint.3 as f32 * fill_cov).round() as u8;
+                self.blend_pixel(
+                    px,
+                    py,
+                    palette.tint.2,
+                    palette.tint.1,
+                    palette.tint.0,
+                    base_a,
+                );
+
+                // 2. Optical meniscus coating (Liquid Glass).
+                if let Some(lc) = lens_col {
+                    let la = (lc.3 as f32 * fill_cov).round() as u8;
+                    if la > 0 {
+                        self.blend_pixel(px, py, lc.2, lc.1, lc.0, la);
+                    }
+                }
+
+                // 3. Top-edge soft sheen.
+                if sheen_a > 0 {
+                    let sa = (sheen_a as f32 * fill_cov).round() as u8;
+                    self.blend_pixel(px, py, 255, 255, 255, sa);
+                }
+
+                // 4. Optional soft diagonal shimmer sweep along the dock's long axis.
+                if let Some(phase) = shimmer_phase {
+                    if palette.sheen > 0 {
+                        let tx = ((fx - x) / w).clamp(0.0, 1.0);
+                        let band_center = -0.35 + phase * 1.70;
+                        let diag = tx + (ty - 0.5) * 0.22;
+                        let dist = (diag - band_center).abs();
+                        if dist < 0.14 {
+                            let peak = ((palette.sheen as u16 * 22) / 64).min(36) as f32;
+                            let bell = (1.0 - dist / 0.14).powi(2);
+                            let sha = (peak * bell * fill_cov).round() as u8;
+                            if sha > 0 {
+                                self.blend_pixel(px, py, 255, 255, 255, sha);
+                            }
+                        }
+                    }
+                }
+
+                // 5. Inner refractive bevel (1px inset stroke for Liquid Glass physical thickness).
+                if let Some(bc) = bevel_col {
+                    let bevel_cov = (1.0 - (d + 1.55).abs() / 0.72).clamp(0.0, 1.0) * fill_cov;
+                    if bevel_cov > 0.02 && bc.3 > 0 {
+                        let ba = (bc.3 as f32 * bevel_cov).round() as u8;
+                        self.blend_pixel(px, py, bc.2, bc.1, bc.0, ba);
+                    }
+                }
+
+                // 6. Outer specular rim (brighter across top edge & corners, softer at bottom).
+                let rim_cov = (1.0 - (d + 0.45).abs() / 0.78).clamp(0.0, 1.0);
+                if rim_cov > 0.02 {
+                    let edge_a = if ty < 0.5 {
+                        rim_top + (rim_side - rim_top) * (ty * 2.0)
+                    } else {
+                        rim_side + (rim_bottom - rim_side) * ((ty - 0.5) * 2.0)
+                    };
+                    let ra = (edge_a * rim_cov).round().clamp(0.0, 255.0) as u8;
+                    self.blend_pixel(px, py, rim_rgb.2, rim_rgb.1, rim_rgb.0, ra);
+                }
+            }
+        }
+    }
+
+    /// Draw a crisp 1px rounded vertical glass separator between pinned/running/utility groups.
+    pub fn draw_separator(&mut self, x: f32, y: f32, h: f32, rgba: (u8, u8, u8, u8)) {
+        self.draw_rounded_rect(x, y, 1.0, h, 0.5, rgba);
+    }
+
+    /// Draw a crisp macOS/Windows-inspired Recycle Bin fallback icon showing live empty/full state.
+    pub fn draw_recycle_bin_icon(&mut self, x: f32, y: f32, size: f32, empty: bool, light: bool) {
+        let s = size;
+        // Soft rounded glass backdrop tile so the bin harmonizes with the dock.
+        let tile = if light {
+            (226, 232, 240, 215)
+        } else {
+            (46, 56, 74, 215)
+        };
+        let border = if light {
+            (0, 0, 0, 42)
+        } else {
+            (255, 255, 255, 65)
+        };
+        self.draw_glass_pill(x, y, s, s, s * 0.24, tile, border);
+
+        let body_x = x + s * 0.24;
+        let body_y = y + s * 0.30;
+        let body_w = s * 0.52;
+        let body_h = s * 0.50;
+        let body_col = if light {
+            (100, 116, 139, 230)
+        } else {
+            (196, 212, 232, 225)
+        };
+        let inner_col = if light {
+            (241, 245, 249, 210)
+        } else {
+            (30, 41, 59, 200)
+        };
+        let stripe_col = if light {
+            (71, 85, 105, 165)
+        } else {
+            (226, 236, 248, 175)
+        };
+
+        // Visible crumpled paper sheet peaking out when the Recycle Bin has items.
+        if !empty {
+            self.draw_rounded_rect(
+                x + s * 0.30,
+                y + s * 0.16,
+                s * 0.24,
+                s * 0.18,
+                s * 0.04,
+                (248, 250, 252, 245),
+            );
+            self.draw_rounded_rect(
+                x + s * 0.44,
+                y + s * 0.19,
+                s * 0.22,
+                s * 0.15,
+                s * 0.04,
+                (148, 210, 255, 235),
+            );
+        }
+
+        // Rim lid.
+        self.draw_rounded_rect(
+            x + s * 0.20,
+            y + s * 0.24,
+            s * 0.60,
+            s * 0.08,
+            s * 0.04,
+            body_col,
+        );
+        // Bin body.
+        self.draw_rounded_rect(body_x, body_y, body_w, body_h, s * 0.08, body_col);
+        self.draw_rounded_rect(
+            body_x + s * 0.05,
+            body_y + s * 0.05,
+            body_w - s * 0.10,
+            body_h - s * 0.10,
+            s * 0.05,
+            inner_col,
+        );
+        // Vertical flutes.
+        for frac in [0.38_f32, 0.50, 0.62] {
+            self.draw_rounded_rect(
+                x + s * frac - s * 0.02,
+                body_y + s * 0.12,
+                s * 0.04,
+                body_h - s * 0.24,
+                s * 0.02,
+                stripe_col,
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -643,6 +873,36 @@ mod tests {
         );
         // Corner far outside pill should stay fully transparent (click-through).
         assert_eq!(c.pixels[0], 0);
+    }
+
+    #[test]
+    fn muelle_liquid_glass_pill_renders_and_preserves_transparent_corners() {
+        let mut c = Canvas::new(160, 72);
+        let pal =
+            dock_anim_core::MuellePalette::resolve(dock_anim_core::Appearance::LiquidGlass, false);
+        c.draw_muelle_glass_pill(12.0, 12.0, 136.0, 48.0, 18.0, &pal, true, Some(0.5));
+        let center = c.pixels[36 * 160 + 80];
+        assert!(
+            ((center >> 24) & 0xFF) > 120,
+            "glass center should be visible"
+        );
+        assert_eq!(
+            c.pixels[0], 0,
+            "corner outside pill must remain click-through"
+        );
+    }
+
+    #[test]
+    fn recycle_bin_full_shows_paper_above_lid() {
+        let mut empty_c = Canvas::new(64, 64);
+        empty_c.draw_recycle_bin_icon(8.0, 8.0, 48.0, true, false);
+        let mut full_c = Canvas::new(64, 64);
+        full_c.draw_recycle_bin_icon(8.0, 8.0, 48.0, false, false);
+        let sample_idx = (8.0 + 48.0 * 0.20) as usize * 64 + (8.0 + 48.0 * 0.36) as usize;
+        assert_ne!(
+            empty_c.pixels[sample_idx], full_c.pixels[sample_idx],
+            "full Recycle Bin should draw paper peaking above the lid"
+        );
     }
 
     #[test]

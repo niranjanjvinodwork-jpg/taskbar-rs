@@ -177,6 +177,22 @@ pub fn calculate_scale(distance: f64, radius: f64, max_scale: f64, curve: Animat
     (max_scale - 1.0) * factor + 1.0
 }
 
+/// Muelle inverted smoothstep curve: `1.0` under the cursor, `0.0` at `|d| >= 1.0`.
+#[must_use]
+pub fn elastic_falloff(d: f64) -> f64 {
+    let d = d.abs().min(1.0);
+    1.0 - 3.0 * d * d + 2.0 * d * d * d
+}
+
+/// Closed-form integral of [`elastic_falloff`] from `0` to `u`, odd and clamped at `±0.5`.
+///
+/// Using the integral guarantees adjacent icons slide apart smoothly without overlap or jitter.
+#[must_use]
+pub fn elastic_falloff_integral(u: f64) -> f64 {
+    let d = u.abs().min(1.0);
+    (d - d * d * d + d * d * d * d * 0.5).copysign(u)
+}
+
 /// Per-group (apps pill or tray pill) animation state machine.
 #[derive(Debug, Clone)]
 pub struct DockAnimationState {

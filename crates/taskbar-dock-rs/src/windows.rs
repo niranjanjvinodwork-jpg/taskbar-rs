@@ -13,7 +13,10 @@
 //!   restores it on exit, right-click → Exit, `Ctrl + Alt + Q`, or panic.
 
 use crate::win_canvas::{Canvas, IconBitmap};
-use dock_anim_core::{ButtonKind, DockAnimationState, DockSettings, TaskbarEdge, TaskbarItem};
+use dock_anim_core::{
+    Appearance, ButtonKind, DockAnimationState, DockSettings, MuellePalette, TaskbarEdge,
+    TaskbarItem, VisibilityMode,
+};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -72,17 +75,20 @@ const TIMER_REFRESH_MS: u32 = 3000; // Refresh window list every 3s (only when v
 const MENU_TOGGLE_TASKBAR: usize = 101;
 const MENU_TOGGLE_UNIFIED: usize = 102;
 const MENU_TOGGLE_STARTUP: usize = 105;
-const MENU_TOGGLE_AUTOHIDE: usize = 106;
 const MENU_SHOW_TRAY_OVERFLOW: usize = 107;
 const MENU_RESTORE_WALLPAPER: usize = 108;
 const MENU_REFRESH: usize = 103;
 const MENU_EXIT: usize = 104;
+const MENU_TOGGLE_SHIMMER: usize = 220;
+const MENU_APP_BASE: usize = 201; // 201..=206 -> Appearance::ALL
+const MENU_VIS_BASE: usize = 211; // 211..=213 -> VisibilityMode::ALL
 
 const OVERLAY_HEIGHT: i32 = 254;
 const PILL_HEIGHT: f32 = 66.0;
 const PILL_BOTTOM_MARGIN: f32 = 8.0;
 const BASE_ICON_SIZE: f32 = 38.0;
 const BASE_ITEM_SLOT: f32 = 48.0;
+const RECYCLE_BIN_ID: u64 = 9_999;
 
 #[derive(Clone)]
 struct PreviewCard {
@@ -100,6 +106,7 @@ enum EntryAction {
     StartMenu,
     Window { hwnd: isize },
     Shortcut { path: String },
+    RecycleBin { empty: bool },
 }
 
 struct DockEntry {
@@ -298,8 +305,13 @@ struct AppState {
     last_cursor: (i32, i32),
     last_minute: u16,
     battery_cache: (u8, bool, Option<std::time::Instant>),
+    recycle_bin_cache: (bool, Option<std::time::Instant>),
+    sys_light_cache: (bool, Option<std::time::Instant>),
+    appearance: Appearance,
+    visibility_mode: VisibilityMode,
+    shimmer_enabled: bool,
+    shimmer_origin: std::time::Instant,
     force_redraw: bool,
-    auto_hide: bool,
     dock_revealed: bool,
     dock_reveal: f32,
     timer_fast: bool,
@@ -309,9 +321,158 @@ impl AppState {
     fn overlay_hwnd(&self) -> HWND {
         HWND(self.overlay_hwnd as *mut c_void)
     }
+
+    fn current_palette(&mut self) -> MuellePalette {
+        let need_poll = self
+            .sys_light_cache
+            .1
+            .map(|t| t.elapsed() >= std::time::Duration::from_secs(5))
+            .unwrap_or(true);
+        if need_poll {
+            let light = read_system_light_mode();
+            self.sys_light_cache = (light, Some(std::time::Instant::now()));
+        }
+        MuellePalette::resolve(self.appearance, self.sys_light_cache.0)
+    }
 }
 
 static STATE: OnceLock<Mutex<AppState>> = OnceLock::new();
+
+fn look_config_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("TaskbarRS").join("look.cfg"))
+}
+
+fn load_look_prefs() -> (Appearance, VisibilityMode, bool) {
+    let mut appearance = Appearance::LiquidGlass;
+    let mut visibility = VisibilityMode::Intelligent;
+    let mut shimmer = true;
+    if let Some(path) = look_config_path() {
+        if let Ok(content) = std::fs::read_to_string(path) {
+            for line in content.lines() {
+                if let Some(v) = line.strip_prefix("appearance=") {
+                    let Ok(parsed) = v.parse();
+                    appearance = parsed;
+                } else if let Some(v) = line.strip_prefix("visibility=") {
+                    let Ok(parsed) = v.parse();
+                    visibility = parsed;
+                } else if let Some(v) = line.strip_prefix("shimmer=") {
+                    shimmer = !matches!(v.trim(), "0" | "false" | "off");
+                }
+            }
+        }
+    }
+    (appearance, visibility, shimmer)
+}
+
+fn save_look_prefs(appearance: Appearance, visibility: VisibilityMode, shimmer: bool) {
+    if let Some(path) = look_config_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let body = format!(
+            "appearance={}\nvisibility={}\nshimmer={}\n",
+            appearance.config_key(),
+            visibility.config_key(),
+            if shimmer { 1 } else { 0 }
+        );
+        let _ = std::fs::write(path, body);
+    }
+}
+
+fn read_system_light_mode() -> bool {
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY_CURRENT_USER, KEY_READ,
+    };
+    unsafe {
+        let mut hkey = Default::default();
+        let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_READ, &mut hkey).is_err() {
+            return false;
+        }
+        let mut val = 0u32;
+        let mut len = std::mem::size_of::<u32>() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            w!("SystemUsesLightTheme"),
+            None,
+            None,
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut len),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        ok && val != 0
+    }
+}
+
+#[repr(C)]
+struct ShQueryRbInfo {
+    cb_size: u32,
+    size: i64,
+    num_items: i64,
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    fn SHQueryRecycleBinW(psz_root_path: PCWSTR, p_sh_query_rb_info: *mut ShQueryRbInfo) -> i32;
+    fn SHEmptyRecycleBinW(hwnd: HWND, psz_root_path: PCWSTR, dw_flags: u32) -> i32;
+}
+
+fn is_recycle_bin_empty() -> bool {
+    let mut info = ShQueryRbInfo {
+        cb_size: std::mem::size_of::<ShQueryRbInfo>() as u32,
+        size: 0,
+        num_items: 0,
+    };
+    unsafe {
+        if SHQueryRecycleBinW(PCWSTR::null(), &mut info) == 0 {
+            info.num_items <= 0
+        } else {
+            true
+        }
+    }
+}
+
+fn empty_recycle_bin(hwnd: HWND) {
+    unsafe {
+        let _ = SHEmptyRecycleBinW(hwnd, PCWSTR::null(), 0);
+    }
+}
+
+/// For Muelle Intelligent Auto-Hide: returns `true` when the active foreground window
+/// overlaps the bottom dock band (ignoring desktop windows `Progman`/`WorkerW` and self).
+fn is_foreground_overlapping_dock(self_hwnd: HWND, screen_h: i32) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null()
+            || fg == self_hwnd
+            || !IsWindowVisible(fg).as_bool()
+            || IsIconic(fg).as_bool()
+        {
+            return false;
+        }
+        if let Ok(progman) = FindWindowW(w!("Progman"), PCWSTR::null()) {
+            if fg == progman {
+                return false;
+            }
+        }
+        if let Ok(worker) = FindWindowW(w!("WorkerW"), PCWSTR::null()) {
+            if fg == worker {
+                return false;
+            }
+        }
+        let title = window_title(fg);
+        if title == "Program Manager" || title.is_empty() {
+            return false;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(fg, &mut r).is_err() {
+            return false;
+        }
+        let dock_top = screen_h - (PILL_BOTTOM_MARGIN + PILL_HEIGHT) as i32;
+        r.bottom > dock_top
+    }
+}
 
 fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -1407,6 +1568,31 @@ fn refresh_entries(state: &mut AppState) {
         entry_exes.push(lower_exe);
     }
 
+    // Append live Recycle Bin on the right end of the dock (cached 5s to keep CPU near zero).
+    let need_rb_poll = state
+        .recycle_bin_cache
+        .1
+        .map(|t| t.elapsed() >= std::time::Duration::from_secs(5))
+        .unwrap_or(true);
+    if need_rb_poll {
+        let empty = is_recycle_bin_empty();
+        state.recycle_bin_cache = (empty, Some(std::time::Instant::now()));
+    }
+    let rb_empty = state.recycle_bin_cache.0;
+    entries.push(DockEntry {
+        id: RECYCLE_BIN_ID,
+        label: if rb_empty {
+            "Recycle Bin (Empty)".to_string()
+        } else {
+            "Recycle Bin".to_string()
+        },
+        action: EntryAction::RecycleBin { empty: rb_empty },
+        icon: None,
+        is_running: false,
+        is_active: false,
+        hit_rect: (0.0, 0.0, 0.0, 0.0),
+    });
+
     state.entries = entries;
 }
 
@@ -1505,16 +1691,26 @@ fn render_and_present(state: &mut AppState) {
     let minute_changed = st_now.wMinute != state.last_minute;
     let panel_open = crate::windows_panel::is_panel_open();
 
-    // Auto-hide: hovering at the very bottom edge wakes the dock; leaving hides it smoothly.
-    let should_reveal = if !state.auto_hide || panel_open {
-        true
-    } else if cursor.y >= state.screen_h - 6 {
-        true
-    } else if state.dock_revealed && local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0)
-    {
-        true
-    } else {
-        false
+    // Visibility mode:
+    // - AlwaysVisible: always shown.
+    // - AutoHide: hidden until cursor touches bottom edge.
+    // - Intelligent (Muelle default): shown on desktop / non-overlapping windows, hidden only when
+    //   the foreground window overlaps the dock (woken by bottom-edge hover).
+    let should_reveal = match state.visibility_mode {
+        VisibilityMode::AlwaysVisible => true,
+        VisibilityMode::AutoHide => {
+            panel_open
+                || cursor.y >= state.screen_h - 6
+                || (state.dock_revealed
+                    && local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0))
+        }
+        VisibilityMode::Intelligent => {
+            panel_open
+                || cursor.y >= state.screen_h - 6
+                || (state.dock_revealed
+                    && local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0))
+                || !is_foreground_overlapping_dock(state.overlay_hwnd(), state.screen_h)
+        }
     };
     state.dock_revealed = should_reveal;
 
@@ -1545,8 +1741,13 @@ fn render_and_present(state: &mut AppState) {
 
     let animating = !state.apps_anim.is_idle() || !state.tray_anim.is_idle() || reveal_animating;
     let near_bottom = local_y >= (h as f32 - PILL_BOTTOM_MARGIN - PILL_HEIGHT - 28.0);
+    let shimmer_phase = if state.shimmer_enabled && state.dock_reveal > 0.5 {
+        Some((state.shimmer_origin.elapsed().as_secs_f32() % 4.8) / 4.8)
+    } else {
+        None
+    };
 
-    // Adaptive timer: 60 FPS while hovering/animating, ~8 Hz low-power mode when idle/hidden.
+    // Adaptive timer: 60 FPS while hovering/animating, ~5 Hz low-power mode when idle/hidden.
     update_frame_timer(
         state,
         animating || preview_waiting || (near_bottom && state.dock_revealed),
@@ -1556,6 +1757,7 @@ fn render_and_present(state: &mut AppState) {
         && !minute_changed
         && !animating
         && !preview_just_ready
+        && shimmer_phase.is_none()
         && (!cursor_moved || !near_bottom)
     {
         state.last_cursor = (cursor.x, cursor.y);
@@ -1629,38 +1831,23 @@ fn render_and_present(state: &mut AppState) {
     let apps_w = apps_base_w + expand;
     state.apps_pill_rect = (apps_x, pill_top, apps_w, PILL_HEIGHT);
 
-    // 2. Draw Apps Dock Pill (shadow + frosted glass pill with luminous hover glow).
-    let apps_fill = if over_apps {
-        (34, 42, 58, 218)
-    } else {
-        (24, 28, 38, 198)
-    };
-    let apps_border = if over_apps {
-        (115, 208, 255, 138)
-    } else {
-        (255, 255, 255, 62)
-    };
-    state.canvas.draw_pill_shadow(
+    // 2. Draw Apps Dock Pill using the active Muelle glass material & optional shimmer sweep.
+    let palette = state.current_palette();
+    state.canvas.draw_muelle_glass_pill(
         apps_x,
         pill_top,
         apps_w,
         PILL_HEIGHT,
         18.0,
-        if over_apps { 12.0 } else { 9.0 },
-    );
-    state.canvas.draw_glass_pill(
-        apps_x,
-        pill_top,
-        apps_w,
-        PILL_HEIGHT,
-        18.0,
-        apps_fill,
-        apps_border,
+        &palette,
+        over_apps,
+        shimmer_phase,
     );
 
     // 3. Draw every app icon with exact Windows 11 native bitmap & macOS lift!
     state.hovered_tooltip = None;
     state.hovered_preview = None;
+    let entry_count = state.entries.len();
     for (i, entry) in state.entries.iter_mut().enumerate() {
         let tr = state.apps_anim.items[i].transform;
         let scale = (tr.wave_scale * tr.bounce_scale) as f32;
@@ -1672,6 +1859,16 @@ fn render_and_present(state: &mut AppState) {
         let draw_x = cx - size * 0.5;
         let draw_y = bottom_y - size;
 
+        // Crisp 1px Muelle vertical glass separator before Recycle Bin.
+        if i > 0 && i == entry_count - 1 && matches!(entry.action, EntryAction::RecycleBin { .. }) {
+            state.canvas.draw_separator(
+                cx - BASE_ITEM_SLOT * 0.5,
+                pill_top + 14.0,
+                PILL_HEIGHT - 28.0,
+                palette.separator,
+            );
+        }
+
         entry.hit_rect = (
             cx - BASE_ITEM_SLOT * 0.5,
             pill_top,
@@ -1681,13 +1878,18 @@ fn render_and_present(state: &mut AppState) {
 
         // Soft hover spotlight directly behind the hovered icon inside the bar.
         if over_apps && state.apps_anim.closest_index == Some(i) {
+            let spot = if palette.light {
+                (0, 0, 0, 22)
+            } else {
+                (255, 255, 255, 32)
+            };
             state.canvas.draw_rounded_rect(
                 cx - 22.0,
                 pill_top + 6.0,
                 44.0,
                 PILL_HEIGHT - 12.0,
                 11.0,
-                (255, 255, 255, 34),
+                spot,
             );
         }
 
@@ -1695,6 +1897,14 @@ fn render_and_present(state: &mut AppState) {
             state
                 .canvas
                 .draw_start_logo(draw_x + size * 0.10, draw_y + size * 0.10, size * 0.80);
+        } else if let EntryAction::RecycleBin { empty } = entry.action {
+            state.canvas.draw_recycle_bin_icon(
+                draw_x + 2.0,
+                draw_y + 2.0,
+                size - 4.0,
+                empty,
+                palette.light,
+            );
         } else if let Some(ref bmp) = entry.icon {
             state
                 .canvas
@@ -1716,13 +1926,18 @@ fn render_and_present(state: &mut AppState) {
             );
         }
 
-        // Running / focused indicator dot beneath icon inside the pill.
+        // Running / focused Muelle pill indicator beneath icon inside the pill.
         if entry.is_running {
-            let ind_w = if entry.is_active { 16.0 } else { 6.0 };
+            let ind_w = if entry.is_active { 16.0 } else { 5.0 };
             let ind_color = if entry.is_active {
-                (96, 205, 255, 255)
+                palette.indicator
             } else {
-                (226, 232, 240, 175)
+                (
+                    palette.indicator.0,
+                    palette.indicator.1,
+                    palette.indicator.2,
+                    ((palette.indicator.3 as u16 * 165) / 255) as u8,
+                )
             };
             state.canvas.draw_rounded_rect(
                 cx - ind_w * 0.5,
@@ -1869,80 +2084,60 @@ fn render_and_present(state: &mut AppState) {
     state.cc_rect = (cc_base_x, pill_top, cc_w, PILL_HEIGHT);
     state.nc_rect = (nc_base_x, pill_top, nc_w, PILL_HEIGHT);
 
-    let tray_fill = if over_tray {
-        (34, 42, 58, 218)
+    let tray_hover_spot = if palette.light {
+        (0, 0, 0, 20)
     } else {
-        (24, 28, 38, 198)
+        (255, 255, 255, 26)
     };
-    let tray_border = if over_tray {
-        (115, 208, 255, 138)
-    } else {
-        (255, 255, 255, 62)
-    };
-    let tray_shadow = if over_tray { 11.0 } else { 8.0 };
 
     if state.settings.tray_pill.unified_pill {
         let tx = tray_base_x - tray_expand * 0.5;
         let tw = tray_base_w + tray_expand;
-        state
-            .canvas
-            .draw_pill_shadow(tx, pill_top, tw, PILL_HEIGHT, 16.0, tray_shadow);
-        state
-            .canvas
-            .draw_glass_pill(tx, pill_top, tw, PILL_HEIGHT, 16.0, tray_fill, tray_border);
+        state.canvas.draw_muelle_glass_pill(
+            tx,
+            pill_top,
+            tw,
+            PILL_HEIGHT,
+            16.0,
+            &palette,
+            over_tray,
+            shimmer_phase,
+        );
         // Subtle vertical dividers between Overflow (^), Control Center & Notification Center.
-        state.canvas.draw_rounded_rect(
+        state.canvas.draw_separator(
             cc_base_x - 1.0,
             pill_top + 14.0,
-            1.0,
             PILL_HEIGHT - 28.0,
-            0.5,
-            (255, 255, 255, 45),
+            palette.separator,
         );
-        state.canvas.draw_rounded_rect(
+        state.canvas.draw_separator(
             nc_base_x - 1.0,
             pill_top + 14.0,
-            1.0,
             PILL_HEIGHT - 28.0,
-            0.5,
-            (255, 255, 255, 45),
+            palette.separator,
         );
     } else {
         let cc_group_x = ov_base_x - 6.0;
         let cc_group_w = (cc_base_x + cc_w + 6.0) - cc_group_x;
-        state.canvas.draw_pill_shadow(
+        state.canvas.draw_muelle_glass_pill(
             cc_group_x,
             pill_top,
             cc_group_w,
             PILL_HEIGHT,
             16.0,
-            tray_shadow,
+            &palette,
+            over_tray,
+            shimmer_phase,
         );
-        state.canvas.draw_glass_pill(
-            cc_group_x,
-            pill_top,
-            cc_group_w,
-            PILL_HEIGHT,
-            16.0,
-            tray_fill,
-            tray_border,
-        );
-        state.canvas.draw_pill_shadow(
+        state.canvas.draw_muelle_glass_pill(
             nc_base_x - 6.0,
             pill_top,
             nc_w + 12.0,
             PILL_HEIGHT,
             16.0,
-            tray_shadow,
-        );
-        state.canvas.draw_glass_pill(
-            nc_base_x - 6.0,
-            pill_top,
-            nc_w + 12.0,
-            PILL_HEIGHT,
-            16.0,
-            tray_fill,
-            tray_border,
+            &palette,
+            over_tray,
+            shimmer_phase,
         );
     }
 
@@ -1954,7 +2149,7 @@ fn render_and_present(state: &mut AppState) {
             ov_w - 4.0,
             PILL_HEIGHT - 12.0,
             11.0,
-            (255, 255, 255, 26),
+            tray_hover_spot,
         );
         state.hovered_tooltip = Some((
             "Tray Apps & Hidden Icons (Right-click for full list)".to_string(),
@@ -1968,7 +2163,7 @@ fn render_and_present(state: &mut AppState) {
             cc_w - 4.0,
             PILL_HEIGHT - 12.0,
             11.0,
-            (255, 255, 255, 26),
+            tray_hover_spot,
         );
         state.hovered_tooltip = Some((
             "Control Center (Quick Settings)".to_string(),
@@ -1982,7 +2177,7 @@ fn render_and_present(state: &mut AppState) {
             nc_w - 4.0,
             PILL_HEIGHT - 12.0,
             11.0,
-            (255, 255, 255, 26),
+            tray_hover_spot,
         );
         state.hovered_tooltip = Some((
             "Notification Center".to_string(),
@@ -1994,7 +2189,7 @@ fn render_and_present(state: &mut AppState) {
     // Draw System Tray Overflow chevron (`^`) glyph.
     let ov_lift = (ov_scale - 1.0) * 10.0;
     let ov_cy = pill_top + PILL_HEIGHT * 0.5 - ov_lift;
-    let white = (241, 245, 249, 248);
+    let white = palette.text;
     state
         .canvas
         .draw_chevron_up_icon(ov_base_x + ov_w * 0.5, ov_cy, 18.0, white);
@@ -2130,23 +2325,22 @@ fn render_and_present(state: &mut AppState) {
         )
     });
 
-    // Draw tooltip background pill (for pinned non-running apps, Start, and tray pills).
+    // Draw tooltip background pill (for pinned non-running apps, Start, Recycle Bin, and tray pills).
     let tooltip_box = if preview_box.is_none() {
         state.hovered_tooltip.as_ref().map(|(label, cx, top_y)| {
             let tw = (label.chars().count() as f32 * 9.6 + 30.0).clamp(88.0, 380.0);
             let th = 36.0f32;
             let tx = (cx - tw * 0.5).clamp(6.0, w as f32 - tw - 6.0);
             let ty = (top_y - th).max(4.0);
+            let border = if palette.light {
+                (0, 0, 0, 38)
+            } else {
+                (180, 224, 255, 96)
+            };
             state.canvas.draw_pill_shadow(tx, ty, tw, th, 10.0, 6.0);
-            state.canvas.draw_glass_pill(
-                tx,
-                ty,
-                tw,
-                th,
-                10.0,
-                (22, 26, 36, 238),
-                (115, 208, 255, 90),
-            );
+            state
+                .canvas
+                .draw_glass_pill(tx, ty, tw, th, 10.0, palette.panel_tint, border);
             (label.clone(), tx as i32, ty as i32, tw as i32, th as i32)
         })
     } else {
@@ -2157,6 +2351,10 @@ fn render_and_present(state: &mut AppState) {
     if w <= 0 || h <= 0 || !state.dib.ensure_size(w, h) || state.dib.bits == 0 {
         return;
     }
+    let to_colorref =
+        |c: (u8, u8, u8, u8)| -> u32 { ((c.2 as u32) << 16) | ((c.1 as u32) << 8) | (c.0 as u32) };
+    let time_col = to_colorref(palette.text);
+    let date_col = to_colorref(palette.text_dim);
     unsafe {
         let hdc_mem = HDC(state.dib.hdc as *mut c_void);
         let dst = std::slice::from_raw_parts_mut(state.dib.bits as *mut u32, (w * h) as usize);
@@ -2178,7 +2376,7 @@ fn render_and_present(state: &mut AppState) {
             text_y,
             text_w,
             29,
-            0x00F8FAFC,
+            time_col,
             (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
         );
         draw_text_cached(
@@ -2189,7 +2387,7 @@ fn render_and_present(state: &mut AppState) {
             text_y + 28,
             text_w,
             24,
-            0x00CBD5E1,
+            date_col,
             (DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_NOCLIP).0,
         );
 
@@ -2350,6 +2548,20 @@ fn handle_click(state: &mut AppState, x: f32, y: f32, middle: bool) {
                         }
                     }
                 }
+                EntryAction::RecycleBin { .. } => {
+                    if !middle {
+                        unsafe {
+                            let _ = ShellExecuteW(
+                                None,
+                                w!("open"),
+                                w!("shell:RecycleBinFolder"),
+                                PCWSTR::null(),
+                                PCWSTR::null(),
+                                SW_RESTORE,
+                            );
+                        }
+                    }
+                }
             }
             break;
         }
@@ -2366,6 +2578,7 @@ fn show_app_context_menu(
     const CMD_PRIMARY: usize = 6001;
     const CMD_CLOSE: usize = 6002;
     const CMD_DOCK_MENU: usize = 6003;
+    const CMD_EMPTY_RB: usize = 6004;
 
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
@@ -2392,6 +2605,12 @@ fn show_app_context_menu(
             }
             EntryAction::StartMenu => {
                 let _ = AppendMenuW(menu, MF_STRING, CMD_PRIMARY, w!("Open Start Menu"));
+            }
+            EntryAction::RecycleBin { empty } => {
+                let _ = AppendMenuW(menu, MF_STRING, CMD_PRIMARY, w!("Open Recycle Bin"));
+                if !*empty {
+                    let _ = AppendMenuW(menu, MF_STRING, CMD_EMPTY_RB, w!("Empty Recycle Bin…"));
+                }
             }
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -2441,7 +2660,28 @@ fn show_app_context_menu(
                     );
                 }
                 EntryAction::StartMenu => send_win_key_combo(None),
+                EntryAction::RecycleBin { .. } => {
+                    let _ = ShellExecuteW(
+                        None,
+                        w!("open"),
+                        w!("shell:RecycleBinFolder"),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_RESTORE,
+                    );
+                }
             },
+            CMD_EMPTY_RB => {
+                empty_recycle_bin(hwnd);
+                if let Some(m) = STATE.get() {
+                    if let Ok(mut s) = m.try_lock() {
+                        s.recycle_bin_cache =
+                            (is_recycle_bin_empty(), Some(std::time::Instant::now()));
+                        refresh_entries(&mut s);
+                        s.force_redraw = true;
+                    }
+                }
+            }
             CMD_CLOSE => {
                 if let EntryAction::Window { hwnd: raw } = action {
                     let target = HWND(*raw as *mut c_void);
@@ -2542,6 +2782,16 @@ fn show_tray_apps_menu(hwnd: HWND, anchor_x: i32, anchor_y: i32) {
                         );
                     }
                     EntryAction::StartMenu => send_win_key_combo(None),
+                    EntryAction::RecycleBin { .. } => {
+                        let _ = ShellExecuteW(
+                            None,
+                            w!("open"),
+                            w!("shell:RecycleBinFolder"),
+                            PCWSTR::null(),
+                            PCWSTR::null(),
+                            SW_RESTORE,
+                        );
+                    }
                 }
             }
         }
@@ -2549,24 +2799,60 @@ fn show_tray_apps_menu(hwnd: HWND, anchor_x: i32, anchor_y: i32) {
 }
 
 fn show_context_menu(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{MF_CHECKED, MF_POPUP};
+    let (cur_appearance, cur_visibility, cur_shimmer) = STATE
+        .get()
+        .and_then(|m| m.try_lock().ok())
+        .map(|s| (s.appearance, s.visibility_mode, s.shimmer_enabled))
+        .unwrap_or((Appearance::LiquidGlass, VisibilityMode::Intelligent, true));
+
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
         };
+        // Appearance submenu (all 6 Muelle themes).
+        if let Ok(app_menu) = CreatePopupMenu() {
+            for (idx, choice) in Appearance::ALL.iter().enumerate() {
+                let flags = if *choice == cur_appearance {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                let wlbl = wide_null(choice.label());
+                let _ = AppendMenuW(app_menu, flags, MENU_APP_BASE + idx, PCWSTR(wlbl.as_ptr()));
+            }
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                app_menu.0 as usize,
+                w!("Appearance (Muelle Theme)"),
+            );
+        }
+        // Visibility submenu (Intelligent / Auto-Hide / Always Visible).
+        if let Ok(vis_menu) = CreatePopupMenu() {
+            for (idx, mode) in VisibilityMode::ALL.iter().enumerate() {
+                let flags = if *mode == cur_visibility {
+                    MF_STRING | MF_CHECKED
+                } else {
+                    MF_STRING
+                };
+                let wlbl = wide_null(mode.label());
+                let _ = AppendMenuW(vis_menu, flags, MENU_VIS_BASE + idx, PCWSTR(wlbl.as_ptr()));
+            }
+            let _ = AppendMenuW(menu, MF_POPUP, vis_menu.0 as usize, w!("Visibility Mode"));
+        }
+        let shimmer_label = if cur_shimmer {
+            w!("Glass Shimmer Sweep: ON")
+        } else {
+            w!("Glass Shimmer Sweep: OFF")
+        };
+        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_SHIMMER, shimmer_label);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+
         let startup_label = if crate::win_startup::is_startup_enabled() {
             w!("Run at Startup: ON")
         } else {
             w!("Run at Startup: OFF")
-        };
-        let autohide_on = STATE
-            .get()
-            .and_then(|m| m.try_lock().ok())
-            .map(|s| s.auto_hide)
-            .unwrap_or(true);
-        let autohide_label = if autohide_on {
-            w!("Auto-Hide Dock: ON")
-        } else {
-            w!("Auto-Hide Dock: OFF")
         };
         let _ = AppendMenuW(
             menu,
@@ -2593,7 +2879,6 @@ fn show_context_menu(hwnd: HWND) {
             MENU_TOGGLE_UNIFIED,
             w!("Toggle Unified / Split Tray Pill"),
         );
-        let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_AUTOHIDE, autohide_label);
         let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_STARTUP, startup_label);
         let _ = AppendMenuW(menu, MF_STRING, MENU_REFRESH, w!("Refresh Apps"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -2618,7 +2903,48 @@ fn show_context_menu(hwnd: HWND) {
         );
         let _ = DestroyMenu(menu);
 
-        match cmd.0 as usize {
+        let code = cmd.0 as usize;
+        if (MENU_APP_BASE..MENU_APP_BASE + Appearance::ALL.len()).contains(&code) {
+            let next = Appearance::ALL[code - MENU_APP_BASE];
+            let mut sync_panel = None;
+            if let Some(m) = STATE.get() {
+                if let Ok(mut s) = m.lock() {
+                    s.appearance = next;
+                    save_look_prefs(s.appearance, s.visibility_mode, s.shimmer_enabled);
+                    sync_panel = Some((next, s.sys_light_cache.0));
+                    s.force_redraw = true;
+                }
+            }
+            if let Some((app, sys_light)) = sync_panel {
+                crate::windows_panel::sync_muelle_appearance(app, sys_light);
+            }
+            return;
+        }
+        if (MENU_VIS_BASE..MENU_VIS_BASE + VisibilityMode::ALL.len()).contains(&code) {
+            let next = VisibilityMode::ALL[code - MENU_VIS_BASE];
+            if let Some(m) = STATE.get() {
+                if let Ok(mut s) = m.lock() {
+                    s.visibility_mode = next;
+                    if next == VisibilityMode::AlwaysVisible {
+                        s.dock_revealed = true;
+                    }
+                    save_look_prefs(s.appearance, s.visibility_mode, s.shimmer_enabled);
+                    s.force_redraw = true;
+                }
+            }
+            return;
+        }
+
+        match code {
+            MENU_TOGGLE_SHIMMER => {
+                if let Some(m) = STATE.get() {
+                    if let Ok(mut s) = m.lock() {
+                        s.shimmer_enabled = !s.shimmer_enabled;
+                        save_look_prefs(s.appearance, s.visibility_mode, s.shimmer_enabled);
+                        s.force_redraw = true;
+                    }
+                }
+            }
             MENU_SHOW_TRAY_OVERFLOW => {
                 toggle_system_tray_overflow(pt.x, pt.y);
             }
@@ -2637,17 +2963,6 @@ fn show_context_menu(hwnd: HWND) {
                 if let Some(m) = STATE.get() {
                     if let Ok(mut s) = m.lock() {
                         s.settings.tray_pill.unified_pill = !s.settings.tray_pill.unified_pill;
-                        s.force_redraw = true;
-                    }
-                }
-            }
-            MENU_TOGGLE_AUTOHIDE => {
-                if let Some(m) = STATE.get() {
-                    if let Ok(mut s) = m.lock() {
-                        s.auto_hide = !s.auto_hide;
-                        if !s.auto_hide {
-                            s.dock_revealed = true;
-                        }
                         s.force_redraw = true;
                     }
                 }
@@ -2679,7 +2994,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             if let Some(m) = STATE.get() {
                 if let Ok(mut state) = m.try_lock() {
                     if wparam.0 == TIMER_REFRESH_APPS {
-                        if !state.auto_hide || state.dock_revealed {
+                        if state.visibility_mode == VisibilityMode::AlwaysVisible
+                            || state.dock_revealed
+                        {
                             refresh_entries(&mut state);
                             state.force_redraw = true;
                         }
@@ -2869,6 +3186,8 @@ pub fn run_windows_dock() -> Result<(), String> {
     }
     .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
+    let (appearance, visibility_mode, shimmer_enabled) = load_look_prefs();
+    let sys_light = read_system_light_mode();
     let mut initial_state = AppState {
         settings: DockSettings::default(),
         screen_w,
@@ -2894,8 +3213,13 @@ pub fn run_windows_dock() -> Result<(), String> {
         last_cursor: (-1, -1),
         last_minute: 99,
         battery_cache: (100, false, None),
+        recycle_bin_cache: (true, None),
+        sys_light_cache: (sys_light, Some(std::time::Instant::now())),
+        appearance,
+        visibility_mode,
+        shimmer_enabled,
+        shimmer_origin: std::time::Instant::now(),
         force_redraw: true,
-        auto_hide: true,
         dock_revealed: true,
         dock_reveal: 1.0,
         timer_fast: false,
@@ -2911,6 +3235,7 @@ pub fn run_windows_dock() -> Result<(), String> {
 
     // Prepare the integrated Control Panel RS popup (hidden until Control/Notification pill is clicked).
     crate::windows_panel::init_panel(screen_w, screen_h);
+    crate::windows_panel::sync_muelle_appearance(appearance, sys_light);
 
     // Wait briefly at login so Explorer finishes painting the desktop wallpaper before hiding.
     wait_for_shell_ready();

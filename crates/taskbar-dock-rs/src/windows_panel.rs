@@ -840,3 +840,45 @@ pub fn is_panel_open() -> bool {
         .map(|h| !matches!(h.phase, FadePhase::Hidden))
         .unwrap_or(false)
 }
+
+/// Sync Control Panel RS's glass material theme whenever the user switches Muelle appearance.
+pub fn sync_muelle_appearance(appearance: dock_anim_core::Appearance, sys_light: bool) {
+    use crate::control_panel::theme::GlassTheme;
+    let Some(m) = PANEL.get() else {
+        return;
+    };
+    let target = match appearance {
+        dock_anim_core::Appearance::LiquidGlass => {
+            if sys_light {
+                GlassTheme::Daylight
+            } else {
+                GlassTheme::RainPane
+            }
+        }
+        dock_anim_core::Appearance::Frosted => {
+            if sys_light {
+                GlassTheme::Laekjavik
+            } else {
+                GlassTheme::AlaskanAurora
+            }
+        }
+        dock_anim_core::Appearance::Clear => GlassTheme::RainPane,
+        dock_anim_core::Appearance::Dark => GlassTheme::Midnight,
+        dock_anim_core::Appearance::Light => GlassTheme::Daylight,
+        dock_anim_core::Appearance::Auto => {
+            if sys_light {
+                GlassTheme::Daylight
+            } else {
+                GlassTheme::RainPane
+            }
+        }
+    };
+    if let Ok(mut host) = m.try_lock() {
+        host.state.theme = target;
+        host.dirty_content = true;
+        if !matches!(host.phase, FadePhase::Hidden) {
+            let (sw, sh) = screen_size();
+            host.present(sw, sh);
+        }
+    }
+}
