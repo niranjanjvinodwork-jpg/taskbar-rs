@@ -967,6 +967,132 @@ fn close_windows_for_exe(exe_path: &str) {
     }
 }
 
+/// Maps Windows 11 system tray helper executables to the exact Settings/app UI they open when clicked.
+fn special_tray_uri_for_exe(exe_path: &str) -> Option<&'static str> {
+    let fname = std::path::Path::new(exe_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match fname.as_str() {
+        "securityhealthsystray.exe" | "securityhealthhost.exe" => Some("windowsdefender:"),
+        "monotificationux.exe" | "musnotificationux.exe" | "musnotification.exe" => {
+            Some("ms-settings:windowsupdate")
+        }
+        "fsquirt.exe" | "bthudtask.exe" => Some("ms-settings:bluetooth"),
+        "copilot.exe" | "m365copilot.exe" => Some("ms-copilot:"),
+        "sndvol.exe" | "audioendpointbuilder.exe" => Some("ms-settings:sound"),
+        "igfxtray.exe" | "igfxem.exe" => Some("ms-settings:display"),
+        "settingsynchost.exe" => Some("ms-settings:sync"),
+        "systemsettings.exe" => Some("ms-settings:"),
+        _ => None,
+    }
+}
+
+/// Finds and brings forward an existing top-level window for `exe_path` (matching full path or filename).
+fn focus_window_for_exe(exe_path: &str) -> bool {
+    use windows::Win32::Foundation::BOOL;
+    struct FocusCtx {
+        target_path: String,
+        target_name: String,
+        found_visible: Option<HWND>,
+        found_any: Option<HWND>,
+    }
+    unsafe extern "system" fn enum_focus(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut FocusCtx);
+        let Some(p) = process_exe_path(hwnd) else {
+            return BOOL(1);
+        };
+        let p_lower = p.to_ascii_lowercase();
+        let name_matches = !ctx.target_name.is_empty()
+            && std::path::Path::new(&p_lower)
+                .file_name()
+                .and_then(|s| s.to_str())
+                == Some(ctx.target_name.as_str());
+        if p_lower != ctx.target_path && !name_matches {
+            return BOOL(1);
+        }
+        let title = window_title(hwnd);
+        if title.is_empty() {
+            return BOOL(1);
+        }
+        if IsWindowVisible(hwnd).as_bool() {
+            ctx.found_visible = Some(hwnd);
+            return BOOL(0);
+        }
+        if ctx.found_any.is_none() {
+            ctx.found_any = Some(hwnd);
+        }
+        BOOL(1)
+    }
+
+    let target_path = exe_path.to_ascii_lowercase();
+    let target_name = std::path::Path::new(&target_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let mut ctx = FocusCtx {
+        target_path,
+        target_name,
+        found_visible: None,
+        found_any: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_focus), LPARAM(&mut ctx as *mut FocusCtx as isize));
+        if let Some(target) = ctx.found_visible.or(ctx.found_any) {
+            let _ = ShowWindow(target, SW_RESTORE);
+            let _ = SetForegroundWindow(target);
+            return true;
+        }
+    }
+    false
+}
+
+/// Opens or restores a Windows 11 tray app reliably:
+/// 1) Known system tray helpers -> their exact Windows 11 URI (`windowsdefender:`, `ms-settings:*`, etc.)
+/// 2) Already-running app -> restore & focus its existing window
+/// 3) Executable on disk -> launch via `ShellExecuteW`
+/// 4) Fallback -> open the native Windows 11 tray overflow popup so nothing is ever a dead click.
+fn open_or_focus_tray_app(exe_path: &str, overflow_anchor: (i32, i32)) {
+    unsafe {
+        if let Some(uri) = special_tray_uri_for_exe(exe_path) {
+            let wuri = wide_null(uri);
+            let res = ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wuri.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_RESTORE,
+            );
+            if res.0 as isize > 32 {
+                return;
+            }
+        }
+    }
+    if focus_window_for_exe(exe_path) {
+        return;
+    }
+    if std::path::Path::new(exe_path).exists() {
+        let wpath = wide_null(exe_path);
+        let res = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wpath.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_RESTORE,
+            )
+        };
+        if res.0 as isize > 32 {
+            return;
+        }
+    }
+    toggle_system_tray_overflow(overflow_anchor.0, overflow_anchor.1);
+}
+
 fn add_custom_tray_app(state: &mut AppState, path: String) {
     let p = path.trim();
     if p.is_empty()
@@ -3984,10 +4110,16 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             } else if let Some(wapp) =
                                 state.windows_tray_apps.iter().find(|a| a.id == id)
                             {
+                                let screen_x = (ox + ow * 0.5) as i32;
+                                let screen_y = state.screen_h - OVERLAY_HEIGHT + oy as i32;
+                                overflow_anchor = Some((screen_x, screen_y));
                                 launch_custom_path = Some(wapp.path.clone());
                             } else if let Some(custom) =
                                 state.custom_tray_apps.iter().find(|a| a.id == id)
                             {
+                                let screen_x = (ox + ow * 0.5) as i32;
+                                let screen_y = state.screen_h - OVERLAY_HEIGHT + oy as i32;
+                                overflow_anchor = Some((screen_x, screen_y));
                                 launch_custom_path = Some(custom.path.clone());
                             } else if let Some((rx, ry, _, _)) =
                                 state.entries.iter().find(|e| e.id == id).map(|e| e.hit_rect)
@@ -4022,7 +4154,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                 }
             }
-            // Open File Explorer picker, launch custom app, native tray overflow, or Control Panel RS
+            // Open File Explorer picker, smart-open tray app, native tray overflow, or Control Panel RS
             // strictly outside the STATE mutex lock!
             if open_picker {
                 if let Some(picked) = pick_app_from_file_explorer(hwnd) {
@@ -4033,17 +4165,8 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                 }
             } else if let Some(path) = launch_custom_path {
-                let wpath = wide_null(&path);
-                unsafe {
-                    let _ = ShellExecuteW(
-                        None,
-                        w!("open"),
-                        PCWSTR(wpath.as_ptr()),
-                        PCWSTR::null(),
-                        PCWSTR::null(),
-                        SW_RESTORE,
-                    );
-                }
+                let anchor = overflow_anchor.unwrap_or((960, 1000));
+                open_or_focus_tray_app(&path, anchor);
             } else if let Some((ax, ay)) = overflow_anchor {
                 toggle_system_tray_overflow(ax, ay);
             } else if let Some(view) = panel_view {
@@ -4055,6 +4178,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut toggled_tray = false;
+            let mut native_overflow: Option<(i32, i32)> = None;
             let mut tray_menu: Option<(i32, i32, u64, String, String, bool)> = None;
             let mut app_menu: Option<(i32, i32, String, EntryAction)> = None;
             if let Some(m) = STATE.get() {
@@ -4102,16 +4226,11 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             }
                         }
                     } else if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
-                        state.tray_popup_open = !state.tray_popup_open;
-                        if state.tray_popup_open
-                            && state
-                                .windows_tray_synced_at
-                                .map(|t| t.elapsed() >= std::time::Duration::from_secs(10))
-                                .unwrap_or(true)
-                        {
-                            refresh_windows_tray(&mut state);
-                        }
+                        state.tray_popup_open = false;
                         state.force_redraw = true;
+                        let screen_x = (ox + ow * 0.5) as i32;
+                        let screen_y = state.screen_h - OVERLAY_HEIGHT + oy as i32;
+                        native_overflow = Some((screen_x, screen_y));
                         toggled_tray = true;
                     } else {
                         state.tray_popup_open = false;
@@ -4131,8 +4250,11 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                 }
             }
-            if let Some((ax, ay, cid, label, path, is_custom)) = tray_menu {
+            if let Some((ax, ay)) = native_overflow {
+                toggle_system_tray_overflow(ax, ay);
+            } else if let Some((ax, ay, cid, label, path, is_custom)) = tray_menu {
                 const CMD_OPEN: usize = 7001;
+                const CMD_NATIVE_TRAY: usize = 7008;
                 const CMD_RUNAS: usize = 7002;
                 const CMD_LOCATION: usize = 7003;
                 const CMD_SETTINGS: usize = 7004;
@@ -4144,6 +4266,12 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         let open_txt = wide_null(&format!("Open {label}"));
                         let quit_txt = wide_null(&format!("Quit {label}"));
                         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, PCWSTR(open_txt.as_ptr()));
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_NATIVE_TRAY,
+                            w!("Native Windows Tray Menu…"),
+                        );
                         let _ =
                             AppendMenuW(menu, MF_STRING, CMD_RUNAS, w!("Run as administrator"));
                         let _ =
@@ -4175,15 +4303,10 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         let _ = DestroyMenu(menu);
                         match cmd.0 as usize {
                             CMD_OPEN => {
-                                let wpath = wide_null(&path);
-                                let _ = ShellExecuteW(
-                                    None,
-                                    w!("open"),
-                                    PCWSTR(wpath.as_ptr()),
-                                    PCWSTR::null(),
-                                    PCWSTR::null(),
-                                    SW_RESTORE,
-                                );
+                                open_or_focus_tray_app(&path, (ax, ay));
+                            }
+                            CMD_NATIVE_TRAY => {
+                                toggle_system_tray_overflow(ax, ay);
                             }
                             CMD_RUNAS => {
                                 let wpath = wide_null(&path);
