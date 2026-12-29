@@ -688,19 +688,7 @@ fn load_windows_tray_apps(
     for a in custom_apps {
         seen_paths.insert(a.path.to_ascii_lowercase());
     }
-    for e in entries {
-        match &e.action {
-            EntryAction::Shortcut { path } if !path.is_empty() => {
-                seen_paths.insert(path.to_ascii_lowercase());
-            }
-            EntryAction::Window { hwnd } => {
-                if let Some(p) = process_exe_path(HWND(*hwnd as *mut c_void)) {
-                    seen_paths.insert(p.to_ascii_lowercase());
-                }
-            }
-            _ => {}
-        }
-    }
+    let _ = entries;
 
     unsafe {
         let mut root = HKEY::default();
@@ -745,6 +733,10 @@ fn load_windows_tray_apps(
             let promoted = reg_read_dword(subkey, w!("IsPromoted")).unwrap_or(0) != 0;
             let _ = RegCloseKey(subkey);
 
+            // ONLY include apps that are shown directly in the default Windows 11 taskbar tray.
+            if !promoted {
+                continue;
+            }
             let Some(raw_exe) = raw_exe else {
                 continue;
             };
@@ -770,11 +762,8 @@ fn load_windows_tray_apps(
         let _ = RegCloseKey(root);
     }
 
-    // Promoted Windows 11 taskbar tray apps first, then remaining tray apps alphabetically.
-    found.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()))
-    });
+    // Sort default Windows 11 taskbar tray apps alphabetically.
+    found.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
     found.truncate(16);
 
     found
@@ -797,6 +786,28 @@ fn load_windows_tray_apps(
             }
         })
         .collect()
+}
+
+/// Sends `WM_CLOSE` to all top-level windows belonging to `exe_path`.
+fn close_windows_for_exe(exe_path: &str) {
+    struct CloseCtx {
+        target_lower: String,
+    }
+    unsafe extern "system" fn enum_close(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &*(lparam.0 as *const CloseCtx);
+        if let Some(p) = process_exe_path(hwnd) {
+            if p.eq_ignore_ascii_case(&ctx.target_lower) {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        BOOL(1)
+    }
+    let ctx = CloseCtx {
+        target_lower: exe_path.to_ascii_lowercase(),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_close), LPARAM(&ctx as *const CloseCtx as isize));
+    }
 }
 
 fn add_custom_tray_app(state: &mut AppState, path: String) {
@@ -2966,16 +2977,9 @@ fn render_and_present(state: &mut AppState) {
         let cell = 44.0f32;
         let gap = 6.0f32;
         let pad = 10.0f32;
-        let app_indices: Vec<usize> = state
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !matches!(e.action, EntryAction::StartMenu))
-            .map(|(i, _)| i)
-            .collect();
-        let custom_len = state.custom_tray_apps.len();
         let win_len = state.windows_tray_apps.len();
-        let total_cells = app_indices.len() + win_len + custom_len + 2; // +1 for Add App (+), +1 for Hidden Icons (^)
+        let custom_len = state.custom_tray_apps.len();
+        let total_cells = win_len + custom_len + 2; // +1 for Add App (+), +1 for Hidden Icons (^)
         let cols = if total_cells <= 4 {
             total_cells.max(1)
         } else if total_cells <= 8 {
@@ -3025,52 +3029,8 @@ fn render_and_present(state: &mut AppState) {
             let ix = cx0 + (cell - icon_s) * 0.5;
             let iy = cy0 + (cell - icon_s) * 0.5 - if is_hov { 1.5 } else { 0.0 };
 
-            if slot_i < app_indices.len() {
-                let entry = &state.entries[app_indices[slot_i]];
-                if let EntryAction::RecycleBin { empty } = entry.action {
-                    state
-                        .canvas
-                        .draw_recycle_bin_icon(ix, iy, icon_s, empty, palette.light);
-                } else if let Some(ref bmp) = entry.icon {
-                    state.canvas.blit_icon_bilinear(bmp, ix, iy, icon_s, icon_s);
-                } else if entry.label.eq_ignore_ascii_case("Dell Update") {
-                    state.canvas.draw_dell_update_icon(ix, iy, icon_s);
-                } else {
-                    state.canvas.draw_rounded_rect(
-                        ix + 2.0,
-                        iy + 2.0,
-                        icon_s - 4.0,
-                        icon_s - 4.0,
-                        7.0,
-                        (96, 165, 250, 225),
-                    );
-                }
-                if entry.is_running {
-                    let iw = if entry.is_active { 12.0 } else { 4.5 };
-                    state.canvas.draw_rounded_rect(
-                        cx0 + (cell - iw) * 0.5,
-                        cy0 + cell - 4.5,
-                        iw,
-                        2.5,
-                        1.25,
-                        palette.indicator,
-                    );
-                }
-                if is_hov {
-                    let lbl = if entry.label.chars().count() > 28 {
-                        let s: String = entry.label.chars().take(27).collect();
-                        format!("{s}…")
-                    } else {
-                        entry.label.clone()
-                    };
-                    state.hovered_tooltip = Some((lbl, cx0 + cell * 0.5, cy0 - 6.0));
-                }
-                state
-                    .tray_popup_items
-                    .push((cx0, cy0, cell, cell, entry.id));
-            } else if slot_i < app_indices.len() + win_len {
-                let w_idx = slot_i - app_indices.len();
-                let wapp = &state.windows_tray_apps[w_idx];
+            if slot_i < win_len {
+                let wapp = &state.windows_tray_apps[slot_i];
                 if let Some(ref bmp) = wapp.icon {
                     state.canvas.blit_icon_bilinear(bmp, ix, iy, icon_s, icon_s);
                 } else {
@@ -3093,8 +3053,8 @@ fn render_and_present(state: &mut AppState) {
                     state.hovered_tooltip = Some((lbl, cx0 + cell * 0.5, cy0 - 6.0));
                 }
                 state.tray_popup_items.push((cx0, cy0, cell, cell, wapp.id));
-            } else if slot_i < app_indices.len() + win_len + custom_len {
-                let c_idx = slot_i - app_indices.len() - win_len;
+            } else if slot_i < win_len + custom_len {
+                let c_idx = slot_i - win_len;
                 let custom = &state.custom_tray_apps[c_idx];
                 if let Some(ref bmp) = custom.icon {
                     state.canvas.blit_icon_bilinear(bmp, ix, iy, icon_s, icon_s);
@@ -3120,7 +3080,7 @@ fn render_and_present(state: &mut AppState) {
                 state
                     .tray_popup_items
                     .push((cx0, cy0, cell, cell, custom.id));
-            } else if slot_i == app_indices.len() + win_len + custom_len {
+            } else if slot_i == win_len + custom_len {
                 // "+" tile: browse File Explorer to add an app to the tray.
                 state
                     .canvas
@@ -3931,7 +3891,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             let mut toggled_tray = false;
-            let mut custom_menu: Option<(i32, i32, u64, String, String)> = None;
+            let mut tray_menu: Option<(i32, i32, u64, String, String, bool)> = None;
             let mut app_menu: Option<(i32, i32, String, EntryAction)> = None;
             if let Some(m) = STATE.get() {
                 if let Ok(mut state) = m.try_lock() {
@@ -3951,14 +3911,28 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 x >= ix && x <= ix + iw && y >= iy && y <= iy + ih
                             })
                         {
-                            if let Some(custom) = state.custom_tray_apps.iter().find(|a| a.id == id)
+                            if let Some(wapp) =
+                                state.windows_tray_apps.iter().find(|a| a.id == id)
                             {
-                                custom_menu = Some((
+                                tray_menu = Some((
+                                    (ix + iw * 0.5) as i32,
+                                    state.screen_h - OVERLAY_HEIGHT + iy as i32,
+                                    wapp.id,
+                                    wapp.label.clone(),
+                                    wapp.path.clone(),
+                                    false,
+                                ));
+                                toggled_tray = true;
+                            } else if let Some(custom) =
+                                state.custom_tray_apps.iter().find(|a| a.id == id)
+                            {
+                                tray_menu = Some((
                                     (ix + iw * 0.5) as i32,
                                     state.screen_h - OVERLAY_HEIGHT + iy as i32,
                                     custom.id,
                                     custom.label.clone(),
                                     custom.path.clone(),
+                                    true,
                                 ));
                                 toggled_tray = true;
                             }
@@ -3999,14 +3973,37 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                 }
             }
-            if let Some((ax, ay, cid, label, path)) = custom_menu {
+            if let Some((ax, ay, cid, label, path, is_custom)) = tray_menu {
                 const CMD_OPEN: usize = 7001;
-                const CMD_REMOVE: usize = 7002;
+                const CMD_RUNAS: usize = 7002;
+                const CMD_LOCATION: usize = 7003;
+                const CMD_SETTINGS: usize = 7004;
+                const CMD_TASKMGR: usize = 7005;
+                const CMD_QUIT: usize = 7006;
+                const CMD_REMOVE: usize = 7007;
                 unsafe {
                     if let Ok(menu) = CreatePopupMenu() {
                         let open_txt = wide_null(&format!("Open {label}"));
+                        let quit_txt = wide_null(&format!("Quit {label}"));
                         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, PCWSTR(open_txt.as_ptr()));
-                        let _ = AppendMenuW(menu, MF_STRING, CMD_REMOVE, w!("Remove from Tray"));
+                        let _ =
+                            AppendMenuW(menu, MF_STRING, CMD_RUNAS, w!("Run as administrator"));
+                        let _ =
+                            AppendMenuW(menu, MF_STRING, CMD_LOCATION, w!("Open file location"));
+                        let _ = AppendMenuW(
+                            menu,
+                            MF_STRING,
+                            CMD_SETTINGS,
+                            w!("Taskbar tray settings…"),
+                        );
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                        let _ = AppendMenuW(menu, MF_STRING, CMD_TASKMGR, w!("Task Manager"));
+                        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, PCWSTR(quit_txt.as_ptr()));
+                        if is_custom {
+                            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                            let _ =
+                                AppendMenuW(menu, MF_STRING, CMD_REMOVE, w!("Remove from Tray"));
+                        }
                         let _ = SetForegroundWindow(hwnd);
                         let cmd = TrackPopupMenu(
                             menu,
@@ -4018,24 +4015,73 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             None,
                         );
                         let _ = DestroyMenu(menu);
-                        if cmd.0 as usize == CMD_OPEN {
-                            let wpath = wide_null(&path);
-                            let _ = ShellExecuteW(
-                                None,
-                                w!("open"),
-                                PCWSTR(wpath.as_ptr()),
-                                PCWSTR::null(),
-                                PCWSTR::null(),
-                                SW_RESTORE,
-                            );
-                        } else if cmd.0 as usize == CMD_REMOVE {
-                            if let Some(m) = STATE.get() {
-                                if let Ok(mut s) = m.lock() {
-                                    s.custom_tray_apps.retain(|a| a.id != cid);
-                                    save_custom_tray_apps(&s.custom_tray_apps);
-                                    s.force_redraw = true;
+                        match cmd.0 as usize {
+                            CMD_OPEN => {
+                                let wpath = wide_null(&path);
+                                let _ = ShellExecuteW(
+                                    None,
+                                    w!("open"),
+                                    PCWSTR(wpath.as_ptr()),
+                                    PCWSTR::null(),
+                                    PCWSTR::null(),
+                                    SW_RESTORE,
+                                );
+                            }
+                            CMD_RUNAS => {
+                                let wpath = wide_null(&path);
+                                let _ = ShellExecuteW(
+                                    None,
+                                    w!("runas"),
+                                    PCWSTR(wpath.as_ptr()),
+                                    PCWSTR::null(),
+                                    PCWSTR::null(),
+                                    SW_RESTORE,
+                                );
+                            }
+                            CMD_LOCATION => {
+                                let args = wide_null(&format!("/select,\"{path}\""));
+                                let _ = ShellExecuteW(
+                                    None,
+                                    w!("open"),
+                                    w!("explorer.exe"),
+                                    PCWSTR(args.as_ptr()),
+                                    PCWSTR::null(),
+                                    SW_RESTORE,
+                                );
+                            }
+                            CMD_SETTINGS => {
+                                let _ = ShellExecuteW(
+                                    None,
+                                    w!("open"),
+                                    w!("ms-settings:taskbar"),
+                                    PCWSTR::null(),
+                                    PCWSTR::null(),
+                                    SW_RESTORE,
+                                );
+                            }
+                            CMD_TASKMGR => {
+                                let _ = ShellExecuteW(
+                                    None,
+                                    w!("open"),
+                                    w!("taskmgr.exe"),
+                                    PCWSTR::null(),
+                                    PCWSTR::null(),
+                                    SW_RESTORE,
+                                );
+                            }
+                            CMD_QUIT => {
+                                close_windows_for_exe(&path);
+                            }
+                            CMD_REMOVE if is_custom => {
+                                if let Some(m) = STATE.get() {
+                                    if let Ok(mut s) = m.lock() {
+                                        s.custom_tray_apps.retain(|a| a.id != cid);
+                                        save_custom_tray_apps(&s.custom_tray_apps);
+                                        s.force_redraw = true;
+                                    }
                                 }
                             }
+                            _ => {}
                         }
                     }
                 }
