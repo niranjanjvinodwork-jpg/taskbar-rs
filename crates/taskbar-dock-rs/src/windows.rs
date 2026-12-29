@@ -790,6 +790,7 @@ fn load_windows_tray_apps(
 
 /// Sends `WM_CLOSE` to all top-level windows belonging to `exe_path`.
 fn close_windows_for_exe(exe_path: &str) {
+    use windows::Win32::Foundation::BOOL;
     struct CloseCtx {
         target_lower: String,
     }
