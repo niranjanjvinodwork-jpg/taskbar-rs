@@ -177,29 +177,29 @@ impl GlassTheme {
     pub fn palette(self) -> Palette {
         match self {
             GlassTheme::OriginDew => Palette {
-                // Realistic OriginOS 7 crystal-clear light glass
-                glass_tint: rgba(250, 253, 255, 0.34),
-                glass_inner_border: rgba(255, 255, 255, 0.90),
+                // Realistic iOS crystal-clear translucent glass (NOT black!)
+                glass_tint: rgba(255, 255, 255, 0.22),
+                glass_inner_border: rgba(255, 255, 255, 0.88),
                 active: rgba(255, 255, 255, 0.96),
-                switch_on: rgba(255, 255, 255, 0.92),
-                switch_knob: rgba(24, 32, 46, 0.92),
-                track: rgba(255, 255, 255, 0.28),
-                card_bg: rgba(255, 255, 255, 0.20),
-                card_active_bg: rgba(255, 255, 255, 0.48),
-                hover_bg: rgba(255, 255, 255, 0.32),
+                switch_on: rgba(255, 255, 255, 0.90),
+                switch_knob: rgba(24, 32, 46, 0.90),
+                track: rgba(255, 255, 255, 0.26),
+                card_bg: rgba(255, 255, 255, 0.16),
+                card_active_bg: rgba(255, 255, 255, 0.42),
+                hover_bg: rgba(255, 255, 255, 0.26),
                 ..Palette::light()
             },
             GlassTheme::OriginMist => Palette {
-                // Natural OriginOS 7 translucent smoky-quartz glass (zero flat neon cyan!)
-                glass_tint: rgba(20, 24, 32, 0.46),
-                glass_inner_border: rgba(255, 255, 255, 0.30),
-                active: rgba(255, 255, 255, 0.96),
-                switch_on: rgba(255, 255, 255, 0.90),
-                switch_knob: rgba(18, 24, 34, 1.0),
-                track: rgba(255, 255, 255, 0.20),
-                card_bg: rgba(255, 255, 255, 0.08),
-                card_active_bg: rgba(255, 255, 255, 0.24),
-                hover_bg: rgba(255, 255, 255, 0.14),
+                // Natural iOS frosted translucent white glass (NOT black!)
+                glass_tint: rgba(235, 244, 255, 0.28),
+                glass_inner_border: rgba(255, 255, 255, 0.72),
+                active: rgba(255, 255, 255, 0.98),
+                switch_on: rgba(255, 255, 255, 0.92),
+                switch_knob: rgba(20, 28, 42, 0.92),
+                track: rgba(255, 255, 255, 0.28),
+                card_bg: rgba(255, 255, 255, 0.14),
+                card_active_bg: rgba(255, 255, 255, 0.36),
+                hover_bg: rgba(255, 255, 255, 0.24),
                 ..Palette::dark()
             },
             GlassTheme::Daylight => Palette::light(),

@@ -362,18 +362,18 @@ impl Renderer {
         rounded_rect_path(&mut pb, x, y, w, h, r);
         if let Some(path) = pb.finish() {
             let (top_tint, mid_tint, bot_tint) = if state.theme == GlassTheme::OriginDew {
-                // OriginOS 7 Realistic: crystal-clear high-gloss liquid glass (wallpaper shines through!)
+                // iOS Liquid Glass · Clear / Realistic (ultra-translucent white crystal, NOT black)
                 (
-                    rgba(255, 255, 255, 0.38 * alpha_mult),
-                    rgba(238, 248, 255, 0.26 * alpha_mult),
-                    rgba(222, 238, 252, 0.36 * alpha_mult),
+                    rgba(255, 255, 255, 0.28 * alpha_mult),
+                    rgba(244, 250, 255, 0.16 * alpha_mult),
+                    rgba(232, 242, 255, 0.24 * alpha_mult),
                 )
             } else if state.theme == GlassTheme::OriginMist {
-                // OriginOS 7 Natural: balanced translucent smoky-quartz glass (zero opaque navy block!)
+                // iOS Liquid Glass · Frosted / Natural (airy milky-white frosted glass, NOT black!)
                 (
-                    rgba(34, 40, 52, 0.48 * alpha_mult),
-                    rgba(18, 22, 30, 0.42 * alpha_mult),
-                    rgba(12, 16, 24, 0.56 * alpha_mult),
+                    rgba(245, 250, 255, 0.34 * alpha_mult),
+                    rgba(225, 236, 252, 0.24 * alpha_mult),
+                    rgba(210, 224, 246, 0.32 * alpha_mult),
                 )
             } else if state.theme.is_dark() {
                 (
@@ -407,19 +407,19 @@ impl Renderer {
                 pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
             }
 
-            // OriginOS 7 Liquid Glass optical meniscus + diagonal curved reflection band
+            // iOS / OriginOS 7 Liquid Glass optical meniscus + diagonal curved reflection band
             if state.theme.is_liquid_glass() {
                 let (top_c, mid_c, bot_c) = if state.theme == GlassTheme::OriginDew {
                     (
-                        rgba(255, 255, 255, 0.58 * alpha_mult),
+                        rgba(255, 255, 255, 0.56 * alpha_mult),
                         rgba(255, 255, 255, 0.0),
                         rgba(255, 255, 255, 0.34 * alpha_mult),
                     )
                 } else {
                     (
-                        rgba(255, 255, 255, 0.24 * alpha_mult),
+                        rgba(255, 255, 255, 0.44 * alpha_mult),
                         rgba(255, 255, 255, 0.0),
-                        rgba(255, 255, 255, 0.14 * alpha_mult),
+                        rgba(255, 255, 255, 0.28 * alpha_mult),
                     )
                 };
                 if let Some(meniscus) = LinearGradient::new(
@@ -443,9 +443,9 @@ impl Renderer {
                 }
                 // Static soft glossy diagonal reflection across top-left glass corner
                 let gloss_a = if state.theme == GlassTheme::OriginDew {
-                    0.26 * alpha_mult
+                    0.28 * alpha_mult
                 } else {
-                    0.10 * alpha_mult
+                    0.20 * alpha_mult
                 };
                 if let Some(gloss) = LinearGradient::new(
                     Point::from_xy(x, y),
@@ -472,7 +472,7 @@ impl Renderer {
                 let s = (open_elapsed / 0.72).clamp(0.0, 1.0);
                 let ease = ease_horizon(s);
                 let sheen_x = lerp(-w * 0.55, w * 1.15, ease);
-                let fade = (1.0 - s).powf(1.2) * 0.18 * alpha_mult;
+                let fade = (1.0 - s).powf(1.2) * 0.22 * alpha_mult;
                 if fade > 0.002 {
                     if let Some(sheen) = LinearGradient::new(
                         Point::from_xy(x + sheen_x - 90.0, y),
@@ -495,17 +495,22 @@ impl Renderer {
                 }
             }
 
-            // Double bevel optical glass rim (luminous neutral-white Fresnel rim, no neon cyan!)
+            // Double bevel optical glass rim (bright luminous white iOS Fresnel rim)
             let rim_boost = (1.0 - (open_elapsed / 0.65).clamp(0.0, 1.0)) * 0.24;
             let border_col = if state.theme == GlassTheme::OriginDew {
                 rgba(
                     255,
                     255,
                     255,
-                    (0.88 + rim_boost * 0.3).min(1.0) * alpha_mult,
+                    (0.90 + rim_boost * 0.2).min(1.0) * alpha_mult,
                 )
             } else if state.theme == GlassTheme::OriginMist {
-                rgba(255, 255, 255, (0.36 + rim_boost * 0.6) * alpha_mult)
+                rgba(
+                    255,
+                    255,
+                    255,
+                    (0.68 + rim_boost * 0.4).min(1.0) * alpha_mult,
+                )
             } else if state.theme.is_dark() {
                 rgba(215, 232, 255, (0.34 + rim_boost) * alpha_mult)
             } else {

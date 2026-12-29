@@ -234,28 +234,28 @@ impl MuellePalette {
             (Material::Standard, false) => (28, 28, 30, 176),
             (Material::Frosted, true) => (248, 250, 253, 206),
             (Material::Frosted, false) => (34, 38, 46, 206),
-            (Material::Clear, _) => (24, 28, 36, 98),
-            // OriginOS 7 Realistic: ultra-translucent crystal-clear liquid glass
-            (Material::LiquidGlass, true) => (248, 252, 255, 86),
-            // OriginOS 7 Natural: balanced translucent smoky-glass mist
-            (Material::LiquidGlass, false) => (18, 22, 30, 118),
+            (Material::Clear, _) => (255, 255, 255, 36),
+            // iOS Liquid Glass (Clear / Realistic): pure translucent crystal glass, NOT black
+            (Material::LiquidGlass, true) => (255, 255, 255, 52),
+            // iOS Liquid Glass (Frosted / Natural): airy milky-white frosted glass, NOT black
+            (Material::LiquidGlass, false) => (235, 244, 255, 68),
         };
         let panel_tint = match (material, light) {
             (Material::Standard, true) => (246, 246, 248, 232),
             (Material::Standard, false) => (34, 36, 42, 232),
             (Material::Frosted, true) => (246, 248, 252, 236),
             (Material::Frosted, false) => (36, 40, 48, 236),
-            (Material::Clear, _) => (24, 26, 32, 208),
-            (Material::LiquidGlass, true) => (245, 250, 255, 162),
-            (Material::LiquidGlass, false) => (16, 20, 28, 178),
+            (Material::Clear, _) => (255, 255, 255, 62),
+            (Material::LiquidGlass, true) => (248, 252, 255, 84),
+            (Material::LiquidGlass, false) => (228, 238, 252, 98),
         };
         let (sheen, rim) = match (material, light) {
             (Material::Standard, _) => (38, [150, 40, 30, 105]),
             (Material::Frosted, true) => (46, [190, 60, 50, 135]),
             (Material::Frosted, false) => (30, [115, 35, 28, 90]),
-            (Material::Clear, _) => (56, [235, 80, 60, 190]),
-            (Material::LiquidGlass, true) => (96, [255, 108, 52, 255]),
-            (Material::LiquidGlass, false) => (82, [255, 96, 44, 248]),
+            (Material::Clear, _) => (78, [255, 110, 62, 245]),
+            (Material::LiquidGlass, true) => (108, [255, 128, 72, 255]),
+            (Material::LiquidGlass, false) => (92, [255, 112, 64, 252]),
         };
         Self {
             material,
@@ -265,26 +265,31 @@ impl MuellePalette {
             lens: matches!(material, Material::LiquidGlass),
             sheen,
             rim,
-            separator: if light {
-                (0, 0, 0, 56)
-            } else {
-                (255, 255, 255, 64)
+            separator: match material {
+                Material::LiquidGlass => (255, 255, 255, 108),
+                _ if light => (0, 0, 0, 56),
+                _ => (255, 255, 255, 64),
             },
-            shadow: if light { (0, 0, 0, 56) } else { (0, 0, 0, 96) },
-            indicator: if light {
-                (0, 0, 0, 180)
-            } else {
-                (255, 255, 255, 225)
+            shadow: match material {
+                Material::LiquidGlass => (0, 0, 0, 34),
+                _ if light => (0, 0, 0, 56),
+                _ => (0, 0, 0, 96),
             },
-            text: if light {
-                (18, 22, 30, 245)
-            } else {
-                (244, 247, 252, 248)
+            indicator: match material {
+                Material::LiquidGlass => (255, 255, 255, 240),
+                _ if light => (0, 0, 0, 180),
+                _ => (255, 255, 255, 225),
             },
-            text_dim: if light {
-                (71, 85, 105, 225)
-            } else {
-                (196, 208, 224, 220)
+            text: match material {
+                // Crisp luminous white text reads cleanly on iOS translucent glass over dark/mixed wallpapers
+                Material::LiquidGlass => (255, 255, 255, 252),
+                _ if light => (18, 22, 30, 245),
+                _ => (244, 247, 252, 248),
+            },
+            text_dim: match material {
+                Material::LiquidGlass => (235, 244, 255, 225),
+                _ if light => (71, 85, 105, 225),
+                _ => (196, 208, 224, 220),
             },
         }
     }

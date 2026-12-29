@@ -768,8 +768,10 @@ impl Canvas {
         if w <= 1.0 || h <= 1.0 {
             return;
         }
-        let spread = if hovered { 12.0 } else { 9.0 };
-        self.draw_pill_shadow(x, y, w, h, radius, spread);
+        if !palette.lens {
+            let spread = if hovered { 12.0 } else { 9.0 };
+            self.draw_pill_shadow(x, y, w, h, radius, spread);
+        }
 
         let min_x = (x - 2.0).floor().max(0.0) as i32;
         let max_x = (x + w + 2.0).ceil().min(self.width as f32 - 1.0) as i32;
@@ -1016,9 +1018,10 @@ mod tests {
             dock_anim_core::MuellePalette::resolve(dock_anim_core::Appearance::LiquidGlass, false);
         c.draw_muelle_glass_pill(12.0, 12.0, 136.0, 48.0, 18.0, &pal, true, Some(0.5));
         let center = c.pixels[36 * 160 + 80];
+        let center_a = (center >> 24) & 0xFF;
         assert!(
-            ((center >> 24) & 0xFF) > 120,
-            "glass center should be visible"
+            center_a > 40 && center_a < 180,
+            "glass center should be visibly translucent (got alpha {center_a})"
         );
         assert_eq!(
             c.pixels[0], 0,

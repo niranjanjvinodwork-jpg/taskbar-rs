@@ -3182,9 +3182,9 @@ fn render_and_present(state: &mut AppState) {
                     .canvas
                     .draw_rounded_rect(cx0, cy0, cell, cell, 10.0, cell_hover_spot);
             }
-            let icon_s = if is_hov { 32.0 } else { 29.0 };
-            let ix = cx0 + (cell - icon_s) * 0.5;
-            let iy = cy0 + (cell - icon_s) * 0.5 - if is_hov { 1.5 } else { 0.0 };
+            let icon_s = if is_hov { 30.0 } else { 24.0 };
+            let ix = (cx0 + (cell - icon_s) * 0.5).round();
+            let iy = (cy0 + (cell - icon_s) * 0.5 - if is_hov { 1.5 } else { 0.0 }).round();
 
             if slot_i < win_len {
                 let wapp = &state.windows_tray_apps[slot_i];
