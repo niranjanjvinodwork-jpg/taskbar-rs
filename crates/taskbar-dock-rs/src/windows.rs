@@ -682,6 +682,63 @@ unsafe fn reg_read_dword(
     }
 }
 
+unsafe fn reg_read_binary(
+    hkey: windows::Win32::System::Registry::HKEY,
+    name: PCWSTR,
+) -> Option<Vec<u8>> {
+    use windows::Win32::System::Registry::RegQueryValueExW;
+    let mut byte_len = 0u32;
+    if unsafe { RegQueryValueExW(hkey, name, None, None, None, Some(&mut byte_len)) }.is_err()
+        || !(16..=512 * 1024).contains(&byte_len)
+    {
+        return None;
+    }
+    let mut buf = vec![0u8; byte_len as usize];
+    let mut actual_len = byte_len;
+    if unsafe {
+        RegQueryValueExW(
+            hkey,
+            name,
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut actual_len),
+        )
+    }
+    .is_err()
+    {
+        return None;
+    }
+    buf.truncate(actual_len as usize);
+    Some(buf)
+}
+
+/// Decodes a Windows 11 `NotifyIconSettings\*\IconSnapshot` PNG blob into a premultiplied
+/// `0xAARRGGBB` `IconBitmap` matching `Canvas::blit_icon_bilinear`.
+fn decode_png_to_icon_bitmap(bytes: &[u8]) -> Option<IconBitmap> {
+    let pixmap = tiny_skia::Pixmap::decode_png(bytes).ok()?;
+    let w = pixmap.width();
+    let h = pixmap.height();
+    if w == 0 || h == 0 || w > 512 || h > 512 {
+        return None;
+    }
+    let pixels: Vec<u32> = pixmap
+        .pixels()
+        .iter()
+        .map(|px| {
+            ((px.alpha() as u32) << 24)
+                | ((px.red() as u32) << 16)
+                | ((px.green() as u32) << 8)
+                | (px.blue() as u32)
+        })
+        .collect();
+    Some(IconBitmap {
+        width: w,
+        height: h,
+        pixels,
+    })
+}
+
 /// Returns the lowercased exe filename set of all currently running processes.
 fn running_process_names() -> std::collections::HashSet<String> {
     use windows::Win32::Foundation::CloseHandle;
@@ -734,7 +791,7 @@ fn load_windows_tray_apps(
         RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
     };
 
-    let mut found: Vec<(bool, String, String)> = Vec::new();
+    let mut found: Vec<(bool, String, String, Option<IconBitmap>)> = Vec::new();
     let mut seen_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
     let running = running_process_names();
 
@@ -784,6 +841,7 @@ fn load_windows_tray_apps(
             let raw_exe = reg_read_string(subkey, w!("ExecutablePath"));
             let tooltip = reg_read_string(subkey, w!("InitialTooltip"));
             let promoted = reg_read_dword(subkey, w!("IsPromoted")).unwrap_or(0) != 0;
+            let snapshot_png = reg_read_binary(subkey, w!("IconSnapshot"));
             let _ = RegCloseKey(subkey);
 
             let Some(raw_exe) = raw_exe else {
@@ -798,6 +856,12 @@ fn load_windows_tray_apps(
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
+            let snapshot = snapshot_png.as_deref().and_then(decode_png_to_icon_bitmap);
+            if let Some(ref bmp) = snapshot {
+                if !fname_lower.is_empty() {
+                    icon_cache.insert(format!("tray-snap:{fname_lower}"), bmp.clone());
+                }
+            }
             let is_running = !fname_lower.is_empty() && running.contains(&fname_lower);
             // Match Windows 11's actual live tray: promoted apps OR any tray app running right now.
             if !promoted && !is_running {
@@ -807,7 +871,8 @@ fn load_windows_tray_apps(
             if seen_paths.contains(&key_lower) {
                 continue;
             }
-            if !std::path::Path::new(&exe).exists() {
+            // Keep apps even with virtual/UWP paths when Windows provides their IconSnapshot.
+            if snapshot.is_none() && !std::path::Path::new(&exe).exists() {
                 continue;
             }
             seen_paths.insert(key_lower);
@@ -815,7 +880,7 @@ fn load_windows_tray_apps(
                 .map(|t| t.lines().next().unwrap_or("").trim().to_string())
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| custom_app_label_from_path(&exe));
-            found.push((promoted, label, exe));
+            found.push((promoted, label, exe, snapshot));
         }
 
         let _ = RegCloseKey(root);
@@ -831,15 +896,22 @@ fn load_windows_tray_apps(
     found
         .into_iter()
         .enumerate()
-        .map(|(i, (_promoted, label, path))| {
+        .map(|(i, (_promoted, label, path, snapshot))| {
             let cache_key = format!("win-tray:{}", path.to_ascii_lowercase());
-            let icon = icon_cache.get(&cache_key).cloned().or_else(|| {
-                let bmp = extract_icon_for_path(&path);
-                if let Some(ref b) = bmp {
-                    icon_cache.insert(cache_key.clone(), b.clone());
-                }
-                bmp
-            });
+            // Prefer exact Windows 11 tray IconSnapshot PNG so dynamic/custom/non-.ico tray apps
+            // match the default system tray instead of showing generic white-window icons.
+            let icon = if let Some(snap) = snapshot {
+                icon_cache.insert(cache_key, snap.clone());
+                Some(snap)
+            } else {
+                icon_cache.get(&cache_key).cloned().or_else(|| {
+                    let bmp = extract_icon_for_path(&path);
+                    if let Some(ref b) = bmp {
+                        icon_cache.insert(cache_key.clone(), b.clone());
+                    }
+                    bmp
+                })
+            };
             CustomTrayApp {
                 id: WINDOWS_TRAY_ID_BASE + i as u64,
                 label,
@@ -848,6 +920,28 @@ fn load_windows_tray_apps(
             }
         })
         .collect()
+}
+
+fn refresh_windows_tray(state: &mut AppState) {
+    state.windows_tray_apps = load_windows_tray_apps(
+        &mut state.icon_cache,
+        &state.custom_tray_apps,
+        &state.entries,
+    );
+    // Also apply exact Windows 11 tray IconSnapshot PNGs to any matching custom tray apps.
+    for custom in &mut state.custom_tray_apps {
+        let fname = std::path::Path::new(&custom.path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !fname.is_empty() {
+            if let Some(snap) = state.icon_cache.get(&format!("tray-snap:{fname}")) {
+                custom.icon = Some(snap.clone());
+            }
+        }
+    }
+    state.windows_tray_synced_at = Some(std::time::Instant::now());
 }
 
 /// Sends `WM_CLOSE` to all top-level windows belonging to `exe_path`.
@@ -3897,13 +3991,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 .map(|t| t.elapsed() >= std::time::Duration::from_secs(10))
                                 .unwrap_or(true)
                         {
-                            let s = &mut *state;
-                            s.windows_tray_apps = load_windows_tray_apps(
-                                &mut s.icon_cache,
-                                &s.custom_tray_apps,
-                                &s.entries,
-                            );
-                            s.windows_tray_synced_at = Some(std::time::Instant::now());
+                            refresh_windows_tray(&mut state);
                         }
                         state.force_redraw = true;
                     } else if !middle && x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
@@ -4008,13 +4096,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 .map(|t| t.elapsed() >= std::time::Duration::from_secs(10))
                                 .unwrap_or(true)
                         {
-                            let s = &mut *state;
-                            s.windows_tray_apps = load_windows_tray_apps(
-                                &mut s.icon_cache,
-                                &s.custom_tray_apps,
-                                &s.entries,
-                            );
-                            s.windows_tray_synced_at = Some(std::time::Instant::now());
+                            refresh_windows_tray(&mut state);
                         }
                         state.force_redraw = true;
                         toggled_tray = true;
@@ -4318,12 +4400,7 @@ pub fn run_windows_dock() -> Result<(), String> {
 
     initial_state.custom_tray_apps = load_custom_tray_apps(&mut initial_state.icon_cache);
     refresh_entries(&mut initial_state);
-    initial_state.windows_tray_apps = load_windows_tray_apps(
-        &mut initial_state.icon_cache,
-        &initial_state.custom_tray_apps,
-        &initial_state.entries,
-    );
-    initial_state.windows_tray_synced_at = Some(std::time::Instant::now());
+    refresh_windows_tray(&mut initial_state);
     render_and_present(&mut initial_state);
 
     let _ = STATE.set(Mutex::new(initial_state));
