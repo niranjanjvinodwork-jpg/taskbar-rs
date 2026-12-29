@@ -615,22 +615,23 @@ unsafe fn reg_read_string(
 ) -> Option<String> {
     use windows::Win32::System::Registry::RegQueryValueExW;
     let mut byte_len = 0u32;
-    if RegQueryValueExW(hkey, name, None, None, None, Some(&mut byte_len)).is_err()
-        || byte_len < 2
-        || byte_len > 8192
+    if unsafe { RegQueryValueExW(hkey, name, None, None, None, Some(&mut byte_len)) }.is_err()
+        || !(2..=8192).contains(&byte_len)
     {
         return None;
     }
     let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
     let mut actual_len = (buf.len() * 2) as u32;
-    if RegQueryValueExW(
-        hkey,
-        name,
-        None,
-        None,
-        Some(buf.as_mut_ptr() as *mut u8),
-        Some(&mut actual_len),
-    )
+    if unsafe {
+        RegQueryValueExW(
+            hkey,
+            name,
+            None,
+            None,
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut actual_len),
+        )
+    }
     .is_err()
     {
         return None;
@@ -651,14 +652,16 @@ unsafe fn reg_read_dword(
     use windows::Win32::System::Registry::RegQueryValueExW;
     let mut val = 0u32;
     let mut len = std::mem::size_of::<u32>() as u32;
-    if RegQueryValueExW(
-        hkey,
-        name,
-        None,
-        None,
-        Some(&mut val as *mut u32 as *mut u8),
-        Some(&mut len),
-    )
+    if unsafe {
+        RegQueryValueExW(
+            hkey,
+            name,
+            None,
+            None,
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut len),
+        )
+    }
     .is_ok()
     {
         Some(val)
@@ -686,8 +689,16 @@ fn load_windows_tray_apps(
         seen_paths.insert(a.path.to_ascii_lowercase());
     }
     for e in entries {
-        if !e.exe_path.is_empty() {
-            seen_paths.insert(e.exe_path.to_ascii_lowercase());
+        match &e.action {
+            EntryAction::Shortcut { path } if !path.is_empty() => {
+                seen_paths.insert(path.to_ascii_lowercase());
+            }
+            EntryAction::Window { hwnd } => {
+                if let Some(p) = process_exe_path(HWND(*hwnd as *mut c_void)) {
+                    seen_paths.insert(p.to_ascii_lowercase());
+                }
+            }
+            _ => {}
         }
     }
 
@@ -712,10 +723,10 @@ fn load_windows_tray_apps(
             let status = RegEnumKeyExW(
                 root,
                 idx,
-                Some(PWSTR(name_buf.as_mut_ptr())),
+                PWSTR(name_buf.as_mut_ptr()),
                 &mut name_len,
                 None,
-                None,
+                PWSTR::null(),
                 None,
                 None,
             );
@@ -3863,12 +3874,13 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 .map(|t| t.elapsed() >= std::time::Duration::from_secs(10))
                                 .unwrap_or(true)
                         {
-                            state.windows_tray_apps = load_windows_tray_apps(
-                                &mut state.icon_cache,
-                                &state.custom_tray_apps,
-                                &state.entries,
+                            let s = &mut *state;
+                            s.windows_tray_apps = load_windows_tray_apps(
+                                &mut s.icon_cache,
+                                &s.custom_tray_apps,
+                                &s.entries,
                             );
-                            state.windows_tray_synced_at = Some(std::time::Instant::now());
+                            s.windows_tray_synced_at = Some(std::time::Instant::now());
                         }
                         state.force_redraw = true;
                     } else if !middle && x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
@@ -3959,12 +3971,13 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 .map(|t| t.elapsed() >= std::time::Duration::from_secs(10))
                                 .unwrap_or(true)
                         {
-                            state.windows_tray_apps = load_windows_tray_apps(
-                                &mut state.icon_cache,
-                                &state.custom_tray_apps,
-                                &state.entries,
+                            let s = &mut *state;
+                            s.windows_tray_apps = load_windows_tray_apps(
+                                &mut s.icon_cache,
+                                &s.custom_tray_apps,
+                                &s.entries,
                             );
-                            state.windows_tray_synced_at = Some(std::time::Instant::now());
+                            s.windows_tray_synced_at = Some(std::time::Instant::now());
                         }
                         state.force_redraw = true;
                         toggled_tray = true;
