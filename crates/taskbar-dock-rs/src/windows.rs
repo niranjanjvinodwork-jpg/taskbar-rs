@@ -93,6 +93,7 @@ const RECYCLE_BIN_ID: u64 = 9_999;
 const TRAY_CELL_HIDDEN_ICONS: u64 = u64::MAX;
 const TRAY_CELL_ADD_APP: u64 = u64::MAX - 1;
 const CUSTOM_TRAY_ID_BASE: u64 = 50_000;
+const WINDOWS_TRAY_ID_BASE: u64 = 2_000_000;
 
 struct CustomTrayApp {
     id: u64,
@@ -312,6 +313,8 @@ struct AppState {
     tray_popup_rect: (f32, f32, f32, f32),
     tray_popup_items: Vec<(f32, f32, f32, f32, u64)>,
     custom_tray_apps: Vec<CustomTrayApp>,
+    windows_tray_apps: Vec<CustomTrayApp>,
+    windows_tray_synced_at: Option<std::time::Instant>,
     canvas: Canvas,
     dib: DockDib,
     hovered_tooltip: Option<(String, f32, f32)>,
@@ -532,6 +535,257 @@ fn load_custom_tray_apps(icon_cache: &mut HashMap<String, IconBitmap>) -> Vec<Cu
     }
 
     apps
+}
+
+/// Expand Windows 11 Known Folder GUIDs stored in `NotifyIconSettings\*\ExecutablePath`
+/// (e.g. `{6D809377-...}\App\app.exe` -> `C:\Program Files\App\app.exe`).
+fn expand_known_folder_path(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"');
+    let env_or = |key: &str, fallback: &str| -> String {
+        std::env::var(key)
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| fallback.to_string())
+    };
+    let mappings: [(&str, String); 6] = [
+        (
+            "{6D809377-6AF0-444B-8957-A3773F02200E}",
+            env_or("ProgramW6432", &env_or("ProgramFiles", "C:\\Program Files")),
+        ),
+        (
+            "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}",
+            env_or("ProgramFiles(x86)", "C:\\Program Files (x86)"),
+        ),
+        (
+            "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}",
+            format!("{}\\System32", env_or("WINDIR", "C:\\Windows")),
+        ),
+        (
+            "{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}",
+            format!("{}\\SysWOW64", env_or("WINDIR", "C:\\Windows")),
+        ),
+        (
+            "{F38BF404-1D43-42F2-9305-67DE0B28FC23}",
+            env_or("WINDIR", "C:\\Windows"),
+        ),
+        (
+            "{724EF170-A42D-4FEF-9F26-B60E846FBA4F}",
+            format!(
+                "{}\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools",
+                env_or("ProgramData", "C:\\ProgramData")
+            ),
+        ),
+    ];
+    let upper = trimmed.to_ascii_uppercase();
+    for (guid, target) in mappings {
+        if let Some(rest) = upper.strip_prefix(guid) {
+            let suffix = &trimmed[trimmed.len() - rest.len()..];
+            return format!("{}{}", target.trim_end_matches('\\'), suffix);
+        }
+    }
+    trimmed.to_string()
+}
+
+fn is_ignored_tray_exe(path: &str) -> bool {
+    let fname = std::path::Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        fname.as_str(),
+        "" | "explorer.exe"
+            | "sihost.exe"
+            | "searchhost.exe"
+            | "shellexperiencehost.exe"
+            | "startmenuexperiencehost.exe"
+            | "systemsettings.exe"
+            | "lockapp.exe"
+            | "applicationframehost.exe"
+            | "runtimebroker.exe"
+            | "svchost.exe"
+            | "rundll32.exe"
+            | "dllhost.exe"
+    )
+}
+
+unsafe fn reg_read_string(
+    hkey: windows::Win32::System::Registry::HKEY,
+    name: PCWSTR,
+) -> Option<String> {
+    use windows::Win32::System::Registry::RegQueryValueExW;
+    let mut byte_len = 0u32;
+    if RegQueryValueExW(hkey, name, None, None, None, Some(&mut byte_len)).is_err()
+        || byte_len < 2
+        || byte_len > 8192
+    {
+        return None;
+    }
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    let mut actual_len = (buf.len() * 2) as u32;
+    if RegQueryValueExW(
+        hkey,
+        name,
+        None,
+        None,
+        Some(buf.as_mut_ptr() as *mut u8),
+        Some(&mut actual_len),
+    )
+    .is_err()
+    {
+        return None;
+    }
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+unsafe fn reg_read_dword(
+    hkey: windows::Win32::System::Registry::HKEY,
+    name: PCWSTR,
+) -> Option<u32> {
+    use windows::Win32::System::Registry::RegQueryValueExW;
+    let mut val = 0u32;
+    let mut len = std::mem::size_of::<u32>() as u32;
+    if RegQueryValueExW(
+        hkey,
+        name,
+        None,
+        None,
+        Some(&mut val as *mut u32 as *mut u8),
+        Some(&mut len),
+    )
+    .is_ok()
+    {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Reads the user's real default Windows 11 system tray apps from
+/// `HKCU\Control Panel\NotifyIconSettings` (promoted icons first, then other installed tray apps).
+fn load_windows_tray_apps(
+    icon_cache: &mut HashMap<String, IconBitmap>,
+    custom_apps: &[CustomTrayApp],
+    entries: &[DockEntry],
+) -> Vec<CustomTrayApp> {
+    use windows::core::PWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    };
+
+    let mut found: Vec<(bool, String, String)> = Vec::new();
+    let mut seen_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for a in custom_apps {
+        seen_paths.insert(a.path.to_ascii_lowercase());
+    }
+    for e in entries {
+        if !e.exe_path.is_empty() {
+            seen_paths.insert(e.exe_path.to_ascii_lowercase());
+        }
+    }
+
+    unsafe {
+        let mut root = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("Control Panel\\NotifyIconSettings"),
+            0,
+            KEY_READ,
+            &mut root,
+        )
+        .is_err()
+        {
+            return Vec::new();
+        }
+
+        let mut idx = 0u32;
+        let mut name_buf = [0u16; 256];
+        loop {
+            let mut name_len = name_buf.len() as u32;
+            let status = RegEnumKeyExW(
+                root,
+                idx,
+                Some(PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                None,
+                None,
+                None,
+            );
+            idx += 1;
+            if status.is_err() || idx > 512 {
+                break;
+            }
+            let mut sub_wide = name_buf[..name_len as usize].to_vec();
+            sub_wide.push(0);
+            let mut subkey = HKEY::default();
+            if RegOpenKeyExW(root, PCWSTR(sub_wide.as_ptr()), 0, KEY_READ, &mut subkey).is_err() {
+                continue;
+            }
+            let raw_exe = reg_read_string(subkey, w!("ExecutablePath"));
+            let tooltip = reg_read_string(subkey, w!("InitialTooltip"));
+            let promoted = reg_read_dword(subkey, w!("IsPromoted")).unwrap_or(0) != 0;
+            let _ = RegCloseKey(subkey);
+
+            let Some(raw_exe) = raw_exe else {
+                continue;
+            };
+            let exe = expand_known_folder_path(&raw_exe);
+            if is_ignored_tray_exe(&exe) {
+                continue;
+            }
+            let key_lower = exe.to_ascii_lowercase();
+            if seen_paths.contains(&key_lower) {
+                continue;
+            }
+            if !std::path::Path::new(&exe).exists() {
+                continue;
+            }
+            seen_paths.insert(key_lower);
+            let label = tooltip
+                .map(|t| t.lines().next().unwrap_or("").trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| custom_app_label_from_path(&exe));
+            found.push((promoted, label, exe));
+        }
+
+        let _ = RegCloseKey(root);
+    }
+
+    // Promoted Windows 11 taskbar tray apps first, then remaining tray apps alphabetically.
+    found.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()))
+    });
+    found.truncate(16);
+
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_promoted, label, path))| {
+            let cache_key = format!("win-tray:{}", path.to_ascii_lowercase());
+            let icon = icon_cache.get(&cache_key).cloned().or_else(|| {
+                let bmp = extract_icon_for_path(&path);
+                if let Some(ref b) = bmp {
+                    icon_cache.insert(cache_key.clone(), b.clone());
+                }
+                bmp
+            });
+            CustomTrayApp {
+                id: WINDOWS_TRAY_ID_BASE + i as u64,
+                label,
+                path,
+                icon,
+            }
+        })
+        .collect()
 }
 
 fn add_custom_tray_app(state: &mut AppState, path: String) {
@@ -2709,13 +2963,16 @@ fn render_and_present(state: &mut AppState) {
             .map(|(i, _)| i)
             .collect();
         let custom_len = state.custom_tray_apps.len();
-        let total_cells = app_indices.len() + custom_len + 2; // +1 for Add App (+), +1 for Hidden Icons (^)
+        let win_len = state.windows_tray_apps.len();
+        let total_cells = app_indices.len() + win_len + custom_len + 2; // +1 for Add App (+), +1 for Hidden Icons (^)
         let cols = if total_cells <= 4 {
             total_cells.max(1)
         } else if total_cells <= 8 {
             4
-        } else {
+        } else if total_cells <= 15 {
             5
+        } else {
+            6
         };
         let rows = total_cells.div_ceil(cols);
         let pop_w = cols as f32 * cell + (cols - 1) as f32 * gap + pad * 2.0;
@@ -2800,8 +3057,33 @@ fn render_and_present(state: &mut AppState) {
                 state
                     .tray_popup_items
                     .push((cx0, cy0, cell, cell, entry.id));
-            } else if slot_i < app_indices.len() + custom_len {
-                let c_idx = slot_i - app_indices.len();
+            } else if slot_i < app_indices.len() + win_len {
+                let w_idx = slot_i - app_indices.len();
+                let wapp = &state.windows_tray_apps[w_idx];
+                if let Some(ref bmp) = wapp.icon {
+                    state.canvas.blit_icon_bilinear(bmp, ix, iy, icon_s, icon_s);
+                } else {
+                    state.canvas.draw_rounded_rect(
+                        ix + 2.0,
+                        iy + 2.0,
+                        icon_s - 4.0,
+                        icon_s - 4.0,
+                        7.0,
+                        (96, 165, 250, 225),
+                    );
+                }
+                if is_hov {
+                    let lbl = if wapp.label.chars().count() > 28 {
+                        let s: String = wapp.label.chars().take(27).collect();
+                        format!("{s}…")
+                    } else {
+                        wapp.label.clone()
+                    };
+                    state.hovered_tooltip = Some((lbl, cx0 + cell * 0.5, cy0 - 6.0));
+                }
+                state.tray_popup_items.push((cx0, cy0, cell, cell, wapp.id));
+            } else if slot_i < app_indices.len() + win_len + custom_len {
+                let c_idx = slot_i - app_indices.len() - win_len;
                 let custom = &state.custom_tray_apps[c_idx];
                 if let Some(ref bmp) = custom.icon {
                     state.canvas.blit_icon_bilinear(bmp, ix, iy, icon_s, icon_s);
@@ -2827,7 +3109,7 @@ fn render_and_present(state: &mut AppState) {
                 state
                     .tray_popup_items
                     .push((cx0, cy0, cell, cell, custom.id));
-            } else if slot_i == app_indices.len() + custom_len {
+            } else if slot_i == app_indices.len() + win_len + custom_len {
                 // "+" tile: browse File Explorer to add an app to the tray.
                 state
                     .canvas
@@ -3558,6 +3840,10 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 overflow_anchor = Some((screen_x, screen_y));
                             } else if id == TRAY_CELL_ADD_APP {
                                 open_picker = true;
+                            } else if let Some(wapp) =
+                                state.windows_tray_apps.iter().find(|a| a.id == id)
+                            {
+                                launch_custom_path = Some(wapp.path.clone());
                             } else if let Some(custom) =
                                 state.custom_tray_apps.iter().find(|a| a.id == id)
                             {
@@ -3571,6 +3857,19 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         }
                     } else if !middle && x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
                         state.tray_popup_open = !state.tray_popup_open;
+                        if state.tray_popup_open
+                            && state
+                                .windows_tray_synced_at
+                                .map(|t| t.elapsed() >= std::time::Duration::from_secs(10))
+                                .unwrap_or(true)
+                        {
+                            state.windows_tray_apps = load_windows_tray_apps(
+                                &mut state.icon_cache,
+                                &state.custom_tray_apps,
+                                &state.entries,
+                            );
+                            state.windows_tray_synced_at = Some(std::time::Instant::now());
+                        }
                         state.force_redraw = true;
                     } else if !middle && x >= cx && x <= cx + cw && y >= cy && y <= cy + ch {
                         state.tray_popup_open = false;
@@ -3654,6 +3953,19 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         }
                     } else if x >= ox && x <= ox + ow && y >= oy && y <= oy + oh {
                         state.tray_popup_open = !state.tray_popup_open;
+                        if state.tray_popup_open
+                            && state
+                                .windows_tray_synced_at
+                                .map(|t| t.elapsed() >= std::time::Duration::from_secs(10))
+                                .unwrap_or(true)
+                        {
+                            state.windows_tray_apps = load_windows_tray_apps(
+                                &mut state.icon_cache,
+                                &state.custom_tray_apps,
+                                &state.entries,
+                            );
+                            state.windows_tray_synced_at = Some(std::time::Instant::now());
+                        }
                         state.force_redraw = true;
                         toggled_tray = true;
                     } else {
@@ -3855,6 +4167,8 @@ pub fn run_windows_dock() -> Result<(), String> {
         tray_popup_rect: (0.0, 0.0, 0.0, 0.0),
         tray_popup_items: Vec::new(),
         custom_tray_apps: Vec::new(),
+        windows_tray_apps: Vec::new(),
+        windows_tray_synced_at: None,
         canvas: Canvas::new(screen_w as u32, OVERLAY_HEIGHT as u32),
         dib: DockDib::new(),
         hovered_tooltip: None,
@@ -3882,6 +4196,12 @@ pub fn run_windows_dock() -> Result<(), String> {
 
     initial_state.custom_tray_apps = load_custom_tray_apps(&mut initial_state.icon_cache);
     refresh_entries(&mut initial_state);
+    initial_state.windows_tray_apps = load_windows_tray_apps(
+        &mut initial_state.icon_cache,
+        &initial_state.custom_tray_apps,
+        &initial_state.entries,
+    );
+    initial_state.windows_tray_synced_at = Some(std::time::Instant::now());
     render_and_present(&mut initial_state);
 
     let _ = STATE.set(Mutex::new(initial_state));
