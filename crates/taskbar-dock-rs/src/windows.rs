@@ -547,7 +547,7 @@ fn expand_known_folder_path(raw: &str) -> String {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| fallback.to_string())
     };
-    let mappings: [(&str, String); 6] = [
+    let mappings: [(&str, String); 9] = [
         (
             "{6D809377-6AF0-444B-8957-A3773F02200E}",
             env_or("ProgramW6432", &env_or("ProgramFiles", "C:\\Program Files")),
@@ -567,6 +567,18 @@ fn expand_known_folder_path(raw: &str) -> String {
         (
             "{F38BF404-1D43-42F2-9305-67DE0B28FC23}",
             env_or("WINDIR", "C:\\Windows"),
+        ),
+        (
+            "{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}",
+            env_or("LOCALAPPDATA", ""),
+        ),
+        (
+            "{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}",
+            env_or("APPDATA", ""),
+        ),
+        (
+            "{62AB5D82-FDC1-4DC3-A9DD-070D1D495D97}",
+            env_or("ProgramData", "C:\\ProgramData"),
         ),
         (
             "{724EF170-A42D-4FEF-9F26-B60E846FBA4F}",
@@ -670,8 +682,48 @@ unsafe fn reg_read_dword(
     }
 }
 
-/// Reads the user's real default Windows 11 system tray apps from
-/// `HKCU\Control Panel\NotifyIconSettings` (promoted icons first, then other installed tray apps).
+/// Returns the lowercased exe filename set of all currently running processes.
+fn running_process_names() -> std::collections::HashSet<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut names = std::collections::HashSet::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return names;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                if end > 0 {
+                    names.insert(
+                        String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase(),
+                    );
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    names
+}
+
+/// Reads the user's live Windows 11 system tray apps from `HKCU\Control Panel\NotifyIconSettings`:
+/// includes every tray app that is currently running (whether shown directly on the taskbar or
+/// inside the default `^` hidden-icons tray), plus promoted icons, with native icons.
 fn load_windows_tray_apps(
     icon_cache: &mut HashMap<String, IconBitmap>,
     custom_apps: &[CustomTrayApp],
@@ -684,6 +736,7 @@ fn load_windows_tray_apps(
 
     let mut found: Vec<(bool, String, String)> = Vec::new();
     let mut seen_paths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let running = running_process_names();
 
     for a in custom_apps {
         seen_paths.insert(a.path.to_ascii_lowercase());
@@ -733,15 +786,21 @@ fn load_windows_tray_apps(
             let promoted = reg_read_dword(subkey, w!("IsPromoted")).unwrap_or(0) != 0;
             let _ = RegCloseKey(subkey);
 
-            // ONLY include apps that are shown directly in the default Windows 11 taskbar tray.
-            if !promoted {
-                continue;
-            }
             let Some(raw_exe) = raw_exe else {
                 continue;
             };
             let exe = expand_known_folder_path(&raw_exe);
             if is_ignored_tray_exe(&exe) {
+                continue;
+            }
+            let fname_lower = std::path::Path::new(&exe)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_running = !fname_lower.is_empty() && running.contains(&fname_lower);
+            // Match Windows 11's actual live tray: promoted apps OR any tray app running right now.
+            if !promoted && !is_running {
                 continue;
             }
             let key_lower = exe.to_ascii_lowercase();
@@ -762,9 +821,12 @@ fn load_windows_tray_apps(
         let _ = RegCloseKey(root);
     }
 
-    // Sort default Windows 11 taskbar tray apps alphabetically.
-    found.sort_by(|a, b| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()));
-    found.truncate(16);
+    // Promoted apps first, then remaining live Windows 11 tray apps alphabetically.
+    found.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()))
+    });
+    found.truncate(24);
 
     found
         .into_iter()
