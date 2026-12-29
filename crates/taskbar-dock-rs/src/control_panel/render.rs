@@ -362,30 +362,30 @@ impl Renderer {
         rounded_rect_path(&mut pb, x, y, w, h, r);
         if let Some(path) = pb.finish() {
             let (top_tint, mid_tint, bot_tint) = if state.theme == GlassTheme::OriginDew {
-                // OriginOS 7 · Origin Dew (realistic airy light mineral liquid glass)
+                // OriginOS 7 Realistic: crystal-clear high-gloss liquid glass (wallpaper shines through!)
                 (
-                    rgba(248, 252, 255, 0.86 * alpha_mult),
-                    rgba(232, 244, 252, 0.78 * alpha_mult),
-                    rgba(216, 234, 246, 0.84 * alpha_mult),
+                    rgba(255, 255, 255, 0.38 * alpha_mult),
+                    rgba(238, 248, 255, 0.26 * alpha_mult),
+                    rgba(222, 238, 252, 0.36 * alpha_mult),
                 )
             } else if state.theme == GlassTheme::OriginMist {
-                // OriginOS 7 · Origin Mist (natural smoky twilight-quartz liquid glass)
+                // OriginOS 7 Natural: balanced translucent smoky-quartz glass (zero opaque navy block!)
                 (
-                    rgba(28, 42, 58, 0.84 * alpha_mult),
-                    rgba(16, 26, 38, 0.80 * alpha_mult),
-                    rgba(12, 20, 32, 0.88 * alpha_mult),
+                    rgba(34, 40, 52, 0.48 * alpha_mult),
+                    rgba(18, 22, 30, 0.42 * alpha_mult),
+                    rgba(12, 16, 24, 0.56 * alpha_mult),
                 )
             } else if state.theme.is_dark() {
                 (
-                    rgba(32, 40, 56, 0.90 * alpha_mult),
-                    rgba(22, 26, 36, 0.88 * alpha_mult),
-                    rgba(14, 18, 28, 0.93 * alpha_mult),
+                    rgba(32, 40, 56, 0.82 * alpha_mult),
+                    rgba(22, 26, 36, 0.78 * alpha_mult),
+                    rgba(14, 18, 28, 0.86 * alpha_mult),
                 )
             } else {
                 (
-                    with_alpha(pal.glass_tint, alpha_mult * 1.08),
-                    with_alpha(pal.glass_tint, alpha_mult),
-                    with_alpha(rgba(218, 232, 238, 0.72), alpha_mult),
+                    with_alpha(pal.glass_tint, alpha_mult * 1.04),
+                    with_alpha(pal.glass_tint, alpha_mult * 0.92),
+                    with_alpha(rgba(218, 232, 238, 0.68), alpha_mult),
                 )
             };
             if let Some(shader) = LinearGradient::new(
@@ -407,19 +407,19 @@ impl Renderer {
                 pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
             }
 
-            // OriginOS 7 Liquid Glass optical meniscus coating (top specular + bottom bounce light)
+            // OriginOS 7 Liquid Glass optical meniscus + diagonal curved reflection band
             if state.theme.is_liquid_glass() {
                 let (top_c, mid_c, bot_c) = if state.theme == GlassTheme::OriginDew {
                     (
-                        rgba(255, 255, 255, 0.48 * alpha_mult),
+                        rgba(255, 255, 255, 0.58 * alpha_mult),
                         rgba(255, 255, 255, 0.0),
-                        rgba(195, 232, 252, 0.24 * alpha_mult),
+                        rgba(255, 255, 255, 0.34 * alpha_mult),
                     )
                 } else {
                     (
-                        rgba(210, 238, 255, 0.22 * alpha_mult),
-                        rgba(210, 238, 255, 0.0),
-                        rgba(142, 208, 242, 0.14 * alpha_mult),
+                        rgba(255, 255, 255, 0.24 * alpha_mult),
+                        rgba(255, 255, 255, 0.0),
+                        rgba(255, 255, 255, 0.14 * alpha_mult),
                     )
                 };
                 if let Some(meniscus) = LinearGradient::new(
@@ -427,7 +427,7 @@ impl Renderer {
                     Point::from_xy(x, y + h),
                     vec![
                         GradientStop::new(0.0, top_c),
-                        GradientStop::new(0.18, mid_c),
+                        GradientStop::new(0.16, mid_c),
                         GradientStop::new(0.84, mid_c),
                         GradientStop::new(1.0, bot_c),
                     ],
@@ -436,6 +436,30 @@ impl Renderer {
                 ) {
                     let p = Paint {
                         shader: meniscus,
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
+                    pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
+                }
+                // Static soft glossy diagonal reflection across top-left glass corner
+                let gloss_a = if state.theme == GlassTheme::OriginDew {
+                    0.26 * alpha_mult
+                } else {
+                    0.10 * alpha_mult
+                };
+                if let Some(gloss) = LinearGradient::new(
+                    Point::from_xy(x, y),
+                    Point::from_xy(x + w * 0.65, y + h * 0.42),
+                    vec![
+                        GradientStop::new(0.0, rgba(255, 255, 255, gloss_a)),
+                        GradientStop::new(0.42, rgba(255, 255, 255, 0.0)),
+                        GradientStop::new(1.0, rgba(255, 255, 255, 0.0)),
+                    ],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                ) {
+                    let p = Paint {
+                        shader: gloss,
                         anti_alias: true,
                         ..Paint::default()
                     };
@@ -455,7 +479,7 @@ impl Renderer {
                         Point::from_xy(x + sheen_x + 90.0, y + 120.0),
                         vec![
                             GradientStop::new(0.0, rgba(255, 255, 255, 0.0)),
-                            GradientStop::new(0.5, rgba(215, 242, 255, fade)),
+                            GradientStop::new(0.5, rgba(255, 255, 255, fade)),
                             GradientStop::new(1.0, rgba(255, 255, 255, 0.0)),
                         ],
                         SpreadMode::Pad,
@@ -471,19 +495,19 @@ impl Renderer {
                 }
             }
 
-            // Double bevel optical glass rim (bright Fresnel top edge + inner thickness stroke)
-            let rim_boost = (1.0 - (open_elapsed / 0.65).clamp(0.0, 1.0)) * 0.28;
+            // Double bevel optical glass rim (luminous neutral-white Fresnel rim, no neon cyan!)
+            let rim_boost = (1.0 - (open_elapsed / 0.65).clamp(0.0, 1.0)) * 0.24;
             let border_col = if state.theme == GlassTheme::OriginDew {
                 rgba(
                     255,
                     255,
                     255,
-                    (0.82 + rim_boost * 0.5).min(1.0) * alpha_mult,
+                    (0.88 + rim_boost * 0.3).min(1.0) * alpha_mult,
                 )
             } else if state.theme == GlassTheme::OriginMist {
-                rgba(195, 232, 255, (0.44 + rim_boost) * alpha_mult)
+                rgba(255, 255, 255, (0.36 + rim_boost * 0.6) * alpha_mult)
             } else if state.theme.is_dark() {
-                rgba(115, 208, 255, (0.48 + rim_boost) * alpha_mult)
+                rgba(215, 232, 255, (0.34 + rim_boost) * alpha_mult)
             } else {
                 with_alpha(pal.glass_inner_border, alpha_mult)
             };
@@ -5136,10 +5160,10 @@ impl Renderer {
         );
         y += 24.0;
 
-        // 6 Theme swatches (2 columns x 3 rows)
-        let t_gap = 10.0;
+        // 8 Theme swatches (2 columns x 4 rows) — compact height so Quick Toggles never overlap.
+        let t_gap = 7.0;
         let tw = (inner_w - t_gap) * 0.5;
-        let th = 56.0;
+        let th = 42.0;
         for (i, theme) in GlassTheme::ALL.iter().enumerate() {
             let col = i % 2;
             let row = i / 2;
@@ -5156,7 +5180,7 @@ impl Renderer {
 
             // Swatch gradient card
             let mut pb = PathBuilder::new();
-            rounded_rect_path(&mut pb, tx, ty, tw, th, 14.0);
+            rounded_rect_path(&mut pb, tx, ty, tw, th, 12.0);
             if let Some(path) = pb.finish() {
                 if let Some(shader) = LinearGradient::new(
                     Point::from_xy(tx, ty),
@@ -5185,11 +5209,11 @@ impl Renderer {
                 // Accent bloom dot
                 self.fill_round_rect(
                     pixmap,
-                    tx + tw - 38.0,
-                    ty + 14.0,
-                    24.0,
-                    24.0,
-                    12.0,
+                    tx + tw - 34.0,
+                    ty + 11.0,
+                    20.0,
+                    20.0,
+                    10.0,
                     with_alpha(bloom, 0.9),
                     scale,
                 );
@@ -5198,14 +5222,14 @@ impl Renderer {
                 } else {
                     pal.glass_inner_border
                 };
-                let bw = if active { 2.5 } else { 1.0 };
+                let bw = if active { 2.2 } else { 1.0 };
                 self.stroke_round_rect(
                     pixmap,
                     tx,
                     ty,
                     tw,
                     th,
-                    14.0,
+                    12.0,
                     bw,
                     with_alpha(border_c, alpha),
                     scale,
@@ -5217,18 +5241,19 @@ impl Renderer {
             } else {
                 rgba(6, 17, 29, 0.94)
             };
-            let mode_lbl = if theme.is_dark() {
-                "Dark glass"
-            } else {
-                "Light glass"
+            let mode_lbl = match theme {
+                GlassTheme::OriginDew => "Realistic glass",
+                GlassTheme::OriginMist => "Natural glass",
+                _ if theme.is_dark() => "Dark glass",
+                _ => "Light glass",
             };
             let sub_c = with_alpha(label_c, 0.72);
             self.draw_text(
                 pixmap,
                 theme.name(),
-                tx + 14.0,
-                ty + 13.0,
-                13.0,
+                tx + 12.0,
+                ty + 7.5,
+                12.5,
                 true,
                 with_alpha(label_c, alpha),
                 scale,
@@ -5236,9 +5261,9 @@ impl Renderer {
             self.draw_text(
                 pixmap,
                 mode_lbl,
-                tx + 14.0,
-                ty + 31.0,
-                10.5,
+                tx + 12.0,
+                ty + 23.0,
+                10.0,
                 false,
                 with_alpha(sub_c, alpha),
                 scale,
@@ -5248,8 +5273,8 @@ impl Renderer {
                     pixmap,
                     Icon::Check,
                     (tx + tw - 24.0) * scale,
-                    (ty + th - 22.0) * scale,
-                    15.0 * scale,
+                    (ty + (th - 14.0) * 0.5) * scale,
+                    14.0 * scale,
                     with_alpha(label_c, alpha),
                 );
             }
@@ -5259,7 +5284,8 @@ impl Renderer {
             });
         }
 
-        y += 3.0 * (th + t_gap) + 6.0;
+        let theme_rows = GlassTheme::ALL.len().div_ceil(2) as f32;
+        y += theme_rows * (th + t_gap) + 6.0;
         self.draw_divider(pixmap, x0, y, inner_w, pal, scale, alpha);
         y += 12.0;
 

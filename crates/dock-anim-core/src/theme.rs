@@ -235,10 +235,10 @@ impl MuellePalette {
             (Material::Frosted, true) => (248, 250, 253, 206),
             (Material::Frosted, false) => (34, 38, 46, 206),
             (Material::Clear, _) => (24, 28, 36, 98),
-            // Origin Dew: crystal-clear airy pearl-sky glass
-            (Material::LiquidGlass, true) => (240, 248, 254, 152),
-            // Origin Mist: natural smoky twilight-teal quartz glass
-            (Material::LiquidGlass, false) => (18, 28, 40, 166),
+            // OriginOS 7 Realistic: ultra-translucent crystal-clear liquid glass
+            (Material::LiquidGlass, true) => (248, 252, 255, 86),
+            // OriginOS 7 Natural: balanced translucent smoky-glass mist
+            (Material::LiquidGlass, false) => (18, 22, 30, 118),
         };
         let panel_tint = match (material, light) {
             (Material::Standard, true) => (246, 246, 248, 232),
@@ -246,16 +246,16 @@ impl MuellePalette {
             (Material::Frosted, true) => (246, 248, 252, 236),
             (Material::Frosted, false) => (36, 40, 48, 236),
             (Material::Clear, _) => (24, 26, 32, 208),
-            (Material::LiquidGlass, true) => (238, 247, 253, 214),
-            (Material::LiquidGlass, false) => (16, 26, 38, 216),
+            (Material::LiquidGlass, true) => (245, 250, 255, 162),
+            (Material::LiquidGlass, false) => (16, 20, 28, 178),
         };
         let (sheen, rim) = match (material, light) {
             (Material::Standard, _) => (38, [150, 40, 30, 105]),
             (Material::Frosted, true) => (46, [190, 60, 50, 135]),
             (Material::Frosted, false) => (30, [115, 35, 28, 90]),
             (Material::Clear, _) => (56, [235, 80, 60, 190]),
-            (Material::LiquidGlass, true) => (76, [255, 84, 36, 245]),
-            (Material::LiquidGlass, false) => (58, [235, 72, 28, 225]),
+            (Material::LiquidGlass, true) => (96, [255, 108, 52, 255]),
+            (Material::LiquidGlass, false) => (82, [255, 96, 44, 248]),
         };
         Self {
             material,
