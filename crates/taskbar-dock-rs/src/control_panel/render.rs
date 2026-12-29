@@ -8,11 +8,11 @@ use tiny_skia::{
 };
 
 use super::icons::{draw_battery_cell, draw_icon, rounded_rect_path, Icon};
-use super::state::{AppState, HoverId, PowerMode, View};
+use super::state::{AppState, HoverId, PowerMode, TogglePulse, View};
 use super::theme::{
-    ease_horizon, lerp, lerp_color, rgba, with_alpha, GlassTheme, Palette, Skin, BODY_PAD_X,
-    COL_GAP, METER_TICKS, METER_TICKS_SOUND, PANEL_H_CONTROLS, PANEL_RADIUS, PANEL_W, SWITCH_H,
-    SWITCH_KNOB, SWITCH_W, TAB_BAR_H,
+    ease_horizon, ease_out_cubic, lerp, lerp_color, rgba, with_alpha, GlassTheme, Palette, Skin,
+    BODY_PAD_X, COL_GAP, METER_TICKS, METER_TICKS_SOUND, PANEL_H_CONTROLS, PANEL_RADIUS, PANEL_W,
+    SWITCH_H, SWITCH_KNOB, SWITCH_W, TAB_BAR_H,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +48,7 @@ pub struct Renderer {
     pub mic_slider_rect: RectF,
     pub app1_slider_rect: RectF,
     pub app2_slider_rect: RectF,
+    frame_now: Instant,
 }
 
 impl Default for Renderer {
@@ -127,11 +128,13 @@ impl Renderer {
                 w: 1.0,
                 h: 1.0,
             },
+            frame_now: Instant::now(),
         }
     }
 
     pub fn render(&mut self, pixmap: &mut Pixmap, state: &AppState, scale: f32, now: Instant) {
         self.hits.clear();
+        self.frame_now = now;
         let w = pixmap.width() as f32 / scale;
         let h = pixmap.height() as f32 / scale;
 
@@ -576,6 +579,7 @@ impl Renderer {
             wifi_sub,
             wifi_sub_color,
             state.anim_wifi.current,
+            &state.pulse_wifi,
             state.hovered == HoverId::WifiRow,
             state.hovered == HoverId::WifiSwitch,
             HoverId::WifiRow,
@@ -601,6 +605,7 @@ impl Renderer {
             &bt_sub_str,
             bt_sub_color,
             state.anim_bt.current,
+            &state.pulse_bt,
             state.hovered == HoverId::BtRow,
             state.hovered == HoverId::BtSwitch,
             HoverId::BtRow,
@@ -723,13 +728,23 @@ impl Renderer {
         } else {
             Icon::Volume
         };
-        draw_icon(
+        self.draw_android_icon(
             pixmap,
             vol_icon,
-            x0 * scale,
-            (y + 5.0) * scale,
-            21.0 * scale,
-            with_alpha(pal.ink, 0.92 * alpha),
+            x0,
+            y + 5.0,
+            21.0,
+            with_alpha(
+                lerp_color(
+                    with_alpha(pal.ink, 0.92),
+                    rgba(248, 113, 113, 1.0),
+                    state.anim_mute.current,
+                ),
+                alpha,
+            ),
+            &state.pulse_mute,
+            scale,
+            alpha,
         );
         self.hits.push(HitTarget {
             rect: mute_rect,
@@ -854,40 +869,68 @@ impl Renderer {
                 w: col_w + 8.0,
                 h: 35.0,
             };
-            if anim > 0.01 || hovered {
+            let pulse = &state.pulse_quick[(*idx).min(7)];
+            let anim_clamped = anim.clamp(0.0, 1.0);
+            let pop = Self::android_pop_scale(pulse, self.frame_now);
+            let dw = rect.w * pop;
+            let dh = rect.h * pop;
+            let dx = rect.x - (dw - rect.w) * 0.5;
+            let dy = rect.y - (dh - rect.h) * 0.5;
+            // Android Material You shape morph: rounded rect (8.5px) OFF -> full pill (17.5px) ON
+            let morph_r = lerp(8.5, dh * 0.5, anim_clamped);
+            if anim_clamped > 0.01 || hovered || pulse.is_active(self.frame_now) {
                 let base_bg = if hovered {
                     pal.hover_bg
                 } else {
                     rgba(0, 0, 0, 0.0)
                 };
-                let bg = lerp_color(base_bg, pal.card_active_bg, anim);
+                let bg = lerp_color(base_bg, pal.card_active_bg, anim_clamped);
                 self.fill_round_rect(
                     pixmap,
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    8.0,
+                    dx,
+                    dy,
+                    dw,
+                    dh,
+                    morph_r,
                     with_alpha(bg, alpha),
                     scale,
                 );
+                self.draw_android_tile_ripple(
+                    pixmap, dx, dy, dw, dh, morph_r, pulse, pal.active, scale, alpha,
+                );
+                if anim_clamped > 0.05 {
+                    self.stroke_round_rect(
+                        pixmap,
+                        dx + 0.5,
+                        dy + 0.5,
+                        dw - 1.0,
+                        dh - 1.0,
+                        morph_r,
+                        1.0,
+                        with_alpha(pal.active, 0.34 * anim_clamped * alpha),
+                        scale,
+                    );
+                }
             }
             let ic_color = with_alpha(
-                lerp_color(with_alpha(pal.ink, 0.90), pal.active, anim),
+                lerp_color(with_alpha(pal.ink, 0.90), pal.active, anim_clamped),
                 alpha,
             );
-            draw_icon(
+            self.draw_android_icon(
                 pixmap,
                 *icon,
-                rx * scale,
-                (ry + 7.5) * scale,
-                20.0 * scale,
+                rx + 3.0 * anim_clamped,
+                ry + 7.5,
+                20.0,
                 ic_color,
+                pulse,
+                scale,
+                alpha,
             );
             self.draw_text(
                 pixmap,
                 label,
-                rx + 30.0,
+                rx + 30.0 + 2.0 * anim_clamped,
                 ry + 10.5,
                 13.0,
                 on,
@@ -895,11 +938,11 @@ impl Renderer {
                 scale,
             );
             let state_text = if on { "On" } else { "Off" };
-            let state_color = with_alpha(lerp_color(pal.dim, pal.active, anim), alpha);
+            let state_color = with_alpha(lerp_color(pal.dim, pal.active, anim_clamped), alpha);
             self.draw_text_right(
                 pixmap,
                 state_text,
-                rx + col_w,
+                rx + col_w - 3.0 * anim_clamped,
                 ry + 11.0,
                 12.0,
                 on,
@@ -1261,6 +1304,7 @@ impl Renderer {
         subtitle: &str,
         sub_color: Color,
         toggle_t: f32,
+        pulse: &TogglePulse,
         row_hovered: bool,
         sw_hovered: bool,
         row_id: HoverId,
@@ -1275,6 +1319,8 @@ impl Renderer {
             w: w - SWITCH_W - 6.0,
             h: 44.0,
         };
+        let t_clamped = toggle_t.clamp(0.0, 1.0);
+        let row_r = lerp(8.0, 16.0, t_clamped);
         if row_hovered {
             self.fill_round_rect(
                 pixmap,
@@ -1282,19 +1328,37 @@ impl Renderer {
                 row_rect.y,
                 row_rect.w,
                 row_rect.h,
-                8.0,
+                row_r,
                 with_alpha(pal.hover_bg, alpha),
                 scale,
             );
         }
-        let ic_color = with_alpha(pal.ink, lerp(0.55, 0.95, toggle_t) * alpha);
-        draw_icon(
+        self.draw_android_tile_ripple(
+            pixmap,
+            row_rect.x,
+            row_rect.y,
+            row_rect.w + SWITCH_W + 10.0,
+            row_rect.h,
+            row_r,
+            pulse,
+            pal.active,
+            scale,
+            alpha,
+        );
+        let ic_color = with_alpha(
+            lerp_color(with_alpha(pal.ink, 0.58), pal.active, t_clamped),
+            alpha,
+        );
+        self.draw_android_icon(
             pixmap,
             icon,
-            x * scale,
-            (y + 9.0) * scale,
-            22.0 * scale,
+            x,
+            y + 9.0,
+            22.0,
             ic_color,
+            pulse,
+            scale,
+            alpha,
         );
         self.draw_text(
             pixmap,
@@ -1347,7 +1411,8 @@ impl Renderer {
         scale: f32,
         alpha: f32,
     ) {
-        let track_color = lerp_color(pal.track, pal.switch_on, t);
+        let t_clamped = t.clamp(0.0, 1.0);
+        let track_color = lerp_color(pal.track, pal.switch_on, t_clamped);
         self.fill_round_rect(
             pixmap,
             x,
@@ -1358,6 +1423,20 @@ impl Renderer {
             with_alpha(track_color, alpha),
             scale,
         );
+        // Subtle inner track border when OFF (Android Material 3 outline style)
+        if t_clamped < 0.95 {
+            self.stroke_round_rect(
+                pixmap,
+                x + 0.5,
+                y + 0.5,
+                SWITCH_W - 1.0,
+                SWITCH_H - 1.0,
+                (SWITCH_H - 1.0) * 0.5,
+                1.0,
+                with_alpha(pal.hair, (1.0 - t_clamped) * alpha),
+                scale,
+            );
+        }
         if hovered {
             self.stroke_round_rect(
                 pixmap,
@@ -1371,18 +1450,257 @@ impl Renderer {
                 scale,
             );
         }
-        let knob_x = x + 2.0 + t * (SWITCH_W - SWITCH_KNOB - 4.0);
-        let knob_y = y + 2.0;
-        let knob_color = lerp_color(rgba(255, 255, 255, 0.96), pal.switch_knob, t);
+
+        // Material 3 expressive thumb morph:
+        // - Small circle when OFF (10.5px)
+        // - Stretches horizontally into a pill mid-transition (+5.5px)
+        // - Settles as a larger circle when ON (13.6px)
+        let mid_stretch = (t_clamped * std::f32::consts::PI).sin();
+        let knob_h = lerp(10.5, SWITCH_KNOB + 0.6, t_clamped);
+        let knob_w = knob_h + 5.5 * mid_stretch;
+        let max_travel = (SWITCH_W - knob_w - 4.0).max(0.0);
+        // Allow gentle spring overshoot from `t` (outside 0..1) to push the thumb slightly
+        let overshoot = (t - t_clamped).clamp(-0.14, 0.14);
+        let knob_x = x + 2.0 + t_clamped * max_travel + overshoot * 8.0;
+        let knob_y = y + (SWITCH_H - knob_h) * 0.5;
+        let knob_color = lerp_color(rgba(255, 255, 255, 0.96), pal.switch_knob, t_clamped);
+
+        // Soft Material touch/toggle halo expanding around thumb during motion
+        if mid_stretch > 0.04 {
+            let halo_r = SWITCH_H * (0.62 + 0.36 * mid_stretch);
+            let hcx = knob_x + knob_w * 0.5;
+            let hcy = y + SWITCH_H * 0.5;
+            self.fill_round_rect(
+                pixmap,
+                hcx - halo_r,
+                hcy - halo_r,
+                halo_r * 2.0,
+                halo_r * 2.0,
+                halo_r,
+                with_alpha(pal.active, 0.22 * mid_stretch * alpha),
+                scale,
+            );
+        }
+
         self.fill_round_rect(
             pixmap,
             knob_x,
             knob_y,
-            SWITCH_KNOB,
-            SWITCH_KNOB,
-            SWITCH_KNOB * 0.5,
+            knob_w,
+            knob_h,
+            knob_h * 0.5,
             with_alpha(knob_color, alpha),
             scale,
+        );
+    }
+
+    /// Tactile Android Material 3 squash-and-bounce scale curve for a toggle impulse.
+    #[inline]
+    fn android_pop_scale(pulse: &TogglePulse, now: Instant) -> f32 {
+        match pulse.progress(now) {
+            None => 1.0,
+            Some((p, turning_on)) => {
+                if p < 0.24 {
+                    // Quick finger-press squash down
+                    let k = p / 0.24;
+                    lerp(1.0, if turning_on { 0.93 } else { 0.95 }, k)
+                } else {
+                    // Expressive spring rebound overshoot -> 1.0
+                    let k = (p - 0.24) / 0.76;
+                    let amp = if turning_on { 0.068 } else { 0.04 };
+                    1.0 + amp * (k * std::f32::consts::PI * 1.35).sin() * (1.0 - k).powf(1.25)
+                }
+            }
+        }
+    }
+
+    /// Draws an expanding Material You circular ripple wash clipped inside a rounded tile.
+    /// Zero allocations when the pulse is idle.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_android_tile_ripple(
+        &self,
+        pixmap: &mut Pixmap,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        pulse: &TogglePulse,
+        color: Color,
+        scale: f32,
+        alpha: f32,
+    ) {
+        let Some((p, turning_on)) = pulse.progress(self.frame_now) else {
+            return;
+        };
+        let eased = ease_out_cubic(p);
+        let fade = (1.0 - p).powf(1.35) * alpha;
+        if fade <= 0.005 {
+            return;
+        }
+        let max_r = (w * w + h * h).sqrt() * 0.54;
+        let r = if turning_on {
+            lerp(max_r * 0.14, max_r, eased)
+        } else {
+            lerp(max_r, max_r * 0.18, eased)
+        };
+        let cx = x + w * 0.5;
+        let cy = y + h * 0.5;
+
+        let mut clip_pb = PathBuilder::new();
+        rounded_rect_path(&mut clip_pb, x, y, w, h, radius);
+        let Some(clip_path) = clip_pb.finish() else {
+            return;
+        };
+        let Some(mut mask) = tiny_skia::Mask::new(pixmap.width(), pixmap.height()) else {
+            return;
+        };
+        mask.fill_path(
+            &clip_path,
+            FillRule::Winding,
+            true,
+            Transform::from_scale(scale, scale),
+        );
+
+        let mut r_pb = PathBuilder::new();
+        r_pb.push_circle(cx, cy, r.max(1.0));
+        if let Some(r_path) = r_pb.finish() {
+            let mut paint = Paint::default();
+            paint.anti_alias = true;
+            let wave_alpha = if turning_on { 0.34 } else { 0.22 };
+            paint.set_color(with_alpha(color, wave_alpha * fade));
+            pixmap.fill_path(
+                &r_path,
+                &paint,
+                FillRule::Winding,
+                Transform::from_scale(scale, scale),
+                Some(&mask),
+            );
+        }
+        // Leading crisp ring edge on turn-ON for unmistakable Material You feel
+        if turning_on && p < 0.85 {
+            let mut edge_pb = PathBuilder::new();
+            edge_pb.push_circle(cx, cy, (r * 0.96).max(1.0));
+            if let Some(edge_path) = edge_pb.finish() {
+                let mut paint = Paint::default();
+                paint.anti_alias = true;
+                paint.set_color(with_alpha(color, 0.38 * (1.0 - p) * alpha));
+                let stroke = Stroke {
+                    width: 2.0,
+                    ..Stroke::default()
+                };
+                pixmap.stroke_path(
+                    &edge_path,
+                    &paint,
+                    &stroke,
+                    Transform::from_scale(scale, scale),
+                    Some(&mask),
+                );
+            }
+        }
+    }
+
+    /// Renders an icon with Android-style per-function micro-motion driven by `pulse`.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_android_icon(
+        &self,
+        pixmap: &mut Pixmap,
+        icon: Icon,
+        x: f32,
+        y: f32,
+        size: f32,
+        color: Color,
+        pulse: &TogglePulse,
+        scale: f32,
+        alpha: f32,
+    ) {
+        let mut draw_x = x;
+        let mut draw_y = y;
+        let mut draw_sz = size;
+        let cx = x + size * 0.5;
+        let cy = y + size * 0.5;
+
+        if let Some((p, turning_on)) = pulse.progress(self.frame_now) {
+            let wave = (p * std::f32::consts::PI).sin();
+            let decay = 1.0 - p;
+            let bounce = 1.0 + (if turning_on { 0.22 } else { 0.14 }) * wave * decay.powf(0.45);
+            draw_sz = size * bounce;
+
+            match icon {
+                Icon::Wifi | Icon::Hotspot => {
+                    // Expanding concentric signal wave ring
+                    let ring_r = size * (0.48 + 0.52 * ease_out_cubic(p));
+                    self.stroke_round_rect(
+                        pixmap,
+                        cx - ring_r,
+                        cy - ring_r,
+                        ring_r * 2.0,
+                        ring_r * 2.0,
+                        ring_r,
+                        1.4,
+                        with_alpha(color, 0.42 * decay * alpha),
+                        scale,
+                    );
+                    draw_y += if turning_on { -1.8 * wave } else { 1.0 * wave };
+                }
+                Icon::Airplane => {
+                    // Diagonal takeoff/landing glide
+                    let dir = if turning_on { 1.0 } else { -1.0 };
+                    draw_x += 2.6 * wave * dir;
+                    draw_y += -2.6 * wave * dir;
+                }
+                Icon::NightLight => {
+                    // Warm expanding solar/amber glow behind icon
+                    let glow_r = size * (0.55 + 0.42 * ease_out_cubic(p));
+                    self.fill_round_rect(
+                        pixmap,
+                        cx - glow_r,
+                        cy - glow_r,
+                        glow_r * 2.0,
+                        glow_r * 2.0,
+                        glow_r,
+                        rgba(255, 186, 86, 0.30 * decay * alpha),
+                        scale,
+                    );
+                }
+                Icon::DoNotDisturb | Icon::VolumeMuted | Icon::Volume => {
+                    // Subtle horizontal shake/nudge
+                    draw_x += (p * std::f32::consts::PI * 3.0).sin() * 1.8 * decay;
+                }
+                Icon::DarkMode => {
+                    // Slight vertical eclipse bob + crisp pop
+                    draw_y += -2.0 * wave;
+                    let halo_r = size * (0.46 + 0.38 * ease_out_cubic(p));
+                    self.stroke_round_rect(
+                        pixmap,
+                        cx - halo_r,
+                        cy - halo_r,
+                        halo_r * 2.0,
+                        halo_r * 2.0,
+                        halo_r,
+                        1.2,
+                        with_alpha(color, 0.32 * decay * alpha),
+                        scale,
+                    );
+                }
+                Icon::KeepAwake | Icon::Bluetooth | Icon::Captions => {
+                    // Energetic vertical pop
+                    draw_y += -2.2 * wave;
+                }
+                _ => {}
+            }
+
+            draw_x -= (draw_sz - size) * 0.5;
+            draw_y -= (draw_sz - size) * 0.5;
+        }
+
+        draw_icon(
+            pixmap,
+            icon,
+            draw_x * scale,
+            draw_y * scale,
+            draw_sz * scale,
+            color,
         );
     }
 
@@ -1974,27 +2292,41 @@ impl Renderer {
                 .get(*idx)
                 .map(|a| a.current)
                 .unwrap_or(if on { 1.0 } else { 0.0 });
-            let bg = lerp_color(pal.card_bg, pal.classic_blue, anim);
-            let ic = lerp_color(pal.ink, rgba(255, 255, 255, 1.0), anim);
-            self.fill_round_rect(
+            let pulse = &state.pulse_quick[(*idx).min(7)];
+            let anim_c = anim.clamp(0.0, 1.0);
+            let pop = Self::android_pop_scale(pulse, self.frame_now);
+            let d = 44.0 * pop;
+            let bx = cx - d * 0.5;
+            let by = cy + 22.0 - d * 0.5;
+            // Android Material You shape morph: squircle (13px) OFF -> full circle (22px) ON
+            let morph_r = lerp(13.0, d * 0.5, anim_c);
+            let bg = lerp_color(pal.card_bg, pal.classic_blue, anim_c);
+            let ic = lerp_color(pal.ink, rgba(255, 255, 255, 1.0), anim_c);
+            self.fill_round_rect(pixmap, bx, by, d, d, morph_r, with_alpha(bg, alpha), scale);
+            self.draw_android_tile_ripple(
                 pixmap,
-                cx - 22.0,
-                cy,
-                44.0,
-                44.0,
-                22.0,
-                with_alpha(bg, alpha),
+                bx,
+                by,
+                d,
+                d,
+                morph_r,
+                pulse,
+                rgba(255, 255, 255, 1.0),
                 scale,
+                alpha,
             );
-            draw_icon(
+            self.draw_android_icon(
                 pixmap,
                 *icon,
-                (cx - 10.0) * scale,
-                (cy + 12.0) * scale,
-                20.0 * scale,
+                cx - 10.0,
+                cy + 12.0,
+                20.0,
                 with_alpha(ic, alpha),
+                pulse,
+                scale,
+                alpha,
             );
-            let label_col = lerp_color(pal.dim, pal.ink, anim);
+            let label_col = lerp_color(pal.dim, pal.ink, anim_c);
             self.draw_text_center(
                 pixmap,
                 label,
@@ -2145,40 +2477,57 @@ impl Renderer {
         .enumerate()
         {
             let cx = x0 + i as f32 * (half + 14.0);
-            let lift = -3.0 * *anim;
-            let cy = y + lift;
-            let bg = lerp_color(pal.card_bg, pal.card_active_bg, *anim);
-            let border = lerp_color(pal.glass_inner_border, pal.active, *anim);
-            let ic = lerp_color(pal.ink, pal.active, *anim);
-            let border_w = 1.2 + 0.7 * *anim;
+            let pulse = if i == 0 {
+                &state.pulse_wifi
+            } else {
+                &state.pulse_bt
+            };
+            let anim_c = anim.clamp(0.0, 1.0);
+            let pop = Self::android_pop_scale(pulse, self.frame_now);
+            let cw = half * pop;
+            let ch = 60.0 * pop;
+            let lift = -3.0 * anim_c;
+            let dx = cx - (cw - half) * 0.5;
+            let cy = y + lift - (ch - 60.0) * 0.5;
+            let morph_r = lerp(18.0, 30.0, anim_c);
+            let bg = lerp_color(pal.card_bg, pal.card_active_bg, anim_c);
+            let border = lerp_color(pal.glass_inner_border, pal.active, anim_c);
+            let ic = lerp_color(pal.ink, pal.active, anim_c);
+            let border_w = 1.2 + 0.7 * anim_c;
             self.fill_round_rect(
                 pixmap,
-                cx,
+                dx,
                 cy,
-                half,
-                60.0,
-                30.0,
+                cw,
+                ch,
+                morph_r,
                 with_alpha(bg, alpha),
                 scale,
             );
+            self.draw_android_tile_ripple(
+                pixmap, dx, cy, cw, ch, morph_r, pulse, pal.active, scale, alpha,
+            );
             self.stroke_round_rect(
                 pixmap,
-                cx,
+                dx,
                 cy,
-                half,
-                60.0,
-                30.0,
+                cw,
+                ch,
+                morph_r,
                 border_w,
-                with_alpha(border, alpha * (0.45 + 0.45 * *anim)),
+                with_alpha(border, alpha * (0.45 + 0.45 * anim_c)),
                 scale,
             );
-            draw_icon(
+            self.draw_android_icon(
                 pixmap,
                 *icon,
-                (cx + 18.0) * scale,
-                (cy + 19.0) * scale,
-                22.0 * scale,
+                dx + 18.0,
+                cy + 19.0,
+                22.0,
                 with_alpha(ic, alpha),
+                pulse,
+                scale,
+                alpha,
             );
             self.draw_text(
                 pixmap,
@@ -2309,20 +2658,36 @@ impl Renderer {
             with_alpha(pal.card_bg, alpha),
             scale,
         );
-        let mute_pop = 1.0 + 0.18 * (state.anim_mute.current * std::f32::consts::PI).sin();
+        self.draw_android_tile_ripple(
+            pixmap,
+            x0,
+            y,
+            inner_w,
+            56.0,
+            28.0,
+            &state.pulse_mute,
+            rgba(248, 113, 113, 1.0),
+            scale,
+            alpha,
+        );
+        let mute_pop =
+            1.0 + 0.18 * (state.anim_mute.current.clamp(0.0, 1.0) * std::f32::consts::PI).sin();
         let mute_sz = 20.0 * mute_pop;
         let mute_col = lerp_color(pal.ink, rgba(248, 113, 113, 1.0), state.anim_mute.current);
-        draw_icon(
+        self.draw_android_icon(
             pixmap,
             if state.muted {
                 Icon::VolumeMuted
             } else {
                 Icon::Volume
             },
-            (x0 + 28.0 - mute_sz * 0.5) * scale,
-            (y + 28.0 - mute_sz * 0.5) * scale,
-            mute_sz * scale,
+            x0 + 28.0 - mute_sz * 0.5,
+            y + 28.0 - mute_sz * 0.5,
+            mute_sz,
             with_alpha(mute_col, alpha),
+            &state.pulse_mute,
+            scale,
+            alpha,
         );
         self.hits.push(HitTarget {
             rect: RectF {
@@ -2402,25 +2767,29 @@ impl Renderer {
                 .map(|a| a.current)
                 .unwrap_or(if on { 1.0 } else { 0.0 });
             let hovered = state.hovered == HoverId::Quick(*idx);
+            let pulse = &state.pulse_quick[(*idx).min(7)];
+            let anim_c = anim.clamp(0.0, 1.0);
             let off_bg = if hovered { pal.hover_bg } else { pal.card_bg };
-            let bg = lerp_color(off_bg, pal.active, anim);
-            let ic = lerp_color(pal.ink, pal.switch_knob, anim);
-            // Physical spring-pop bounce + upward lift when toggled ON/OFF.
-            let pop = 1.0 + 0.14 * (anim * std::f32::consts::PI).sin();
+            let bg = lerp_color(off_bg, pal.active, anim_c);
+            let ic = lerp_color(pal.ink, pal.switch_knob, anim_c);
+            // Android Material You shape morph + tactile press-dip/overshoot bounce + lift
+            let pop = Self::android_pop_scale(pulse, self.frame_now);
             let cur_r = btn_r * pop;
-            let lift = -3.0 * anim;
+            let morph_r = lerp(cur_r * 0.58, cur_r, anim_c);
+            let lift = -3.0 * anim_c;
             let cy_center = y + btn_r + lift;
-            if anim > 0.02 {
-                let ring_r = cur_r + 2.8 * anim;
+            if anim_c > 0.02 {
+                let ring_r = cur_r + 2.8 * anim_c;
+                let ring_mr = lerp(ring_r * 0.58, ring_r, anim_c);
                 self.stroke_round_rect(
                     pixmap,
                     cx - ring_r,
                     cy_center - ring_r,
                     ring_r * 2.0,
                     ring_r * 2.0,
-                    ring_r,
+                    ring_mr,
                     1.5,
-                    with_alpha(pal.active, 0.42 * anim * alpha),
+                    with_alpha(pal.active, 0.42 * anim_c * alpha),
                     scale,
                 );
             }
@@ -2430,18 +2799,33 @@ impl Renderer {
                 cy_center - cur_r,
                 cur_r * 2.0,
                 cur_r * 2.0,
-                cur_r,
+                morph_r,
                 with_alpha(bg, alpha),
                 scale,
             );
+            self.draw_android_tile_ripple(
+                pixmap,
+                cx - cur_r,
+                cy_center - cur_r,
+                cur_r * 2.0,
+                cur_r * 2.0,
+                morph_r,
+                pulse,
+                rgba(255, 255, 255, 1.0),
+                scale,
+                alpha,
+            );
             let ic_sz = 20.0 * pop;
-            draw_icon(
+            self.draw_android_icon(
                 pixmap,
                 *icon,
-                (cx - ic_sz * 0.5) * scale,
-                (cy_center - ic_sz * 0.5) * scale,
-                ic_sz * scale,
+                cx - ic_sz * 0.5,
+                cy_center - ic_sz * 0.5,
+                ic_sz,
                 with_alpha(ic, alpha),
+                pulse,
+                scale,
+                alpha,
             );
             let label_col = if hovered {
                 pal.ink
@@ -2581,7 +2965,7 @@ impl Renderer {
         let mut y = body_y + 14.0;
 
         // Stacked Wi-Fi & Bluetooth cards on the left
-        for (i, (icon, title, sub, on, sw_id, row_id)) in [
+        for (i, (icon, title, sub, _on, sw_id, row_id)) in [
             (
                 Icon::Wifi,
                 "Wi-Fi",
@@ -2614,25 +2998,43 @@ impl Renderer {
         .iter()
         .enumerate()
         {
-            let cy = y + i as f32 * 82.0;
-            let bg = if *on { pal.card_active_bg } else { pal.card_bg };
+            let (anim, pulse) = if i == 0 {
+                (state.anim_wifi.current, &state.pulse_wifi)
+            } else {
+                (state.anim_bt.current, &state.pulse_bt)
+            };
+            let anim_c = anim.clamp(0.0, 1.0);
+            let pop = Self::android_pop_scale(pulse, self.frame_now);
+            let dw = left_w * pop;
+            let dh = 70.0 * pop;
+            let dx = x0 - (dw - left_w) * 0.5;
+            let cy = y + i as f32 * 82.0 - (dh - 70.0) * 0.5;
+            let morph_r = lerp(16.0, 26.0, anim_c);
+            let bg = lerp_color(pal.card_bg, pal.card_active_bg, anim_c);
             self.fill_round_rect(
                 pixmap,
-                x0,
+                dx,
                 cy,
-                left_w,
-                70.0,
-                18.0,
+                dw,
+                dh,
+                morph_r,
                 with_alpha(bg, alpha),
                 scale,
             );
-            draw_icon(
+            self.draw_android_tile_ripple(
+                pixmap, dx, cy, dw, dh, morph_r, pulse, pal.active, scale, alpha,
+            );
+            let ic = lerp_color(pal.ink, pal.active, anim_c);
+            self.draw_android_icon(
                 pixmap,
                 *icon,
-                (x0 + 18.0) * scale,
-                (cy + 24.0) * scale,
-                22.0 * scale,
-                with_alpha(if *on { pal.active } else { pal.ink }, alpha),
+                dx + 18.0,
+                cy + 24.0,
+                22.0,
+                with_alpha(ic, alpha),
+                pulse,
+                scale,
+                alpha,
             );
             self.draw_text(
                 pixmap,
@@ -2658,7 +3060,7 @@ impl Renderer {
                 pixmap,
                 x0 + left_w - SWITCH_W - 14.0,
                 cy + 26.0,
-                if *on { 1.0 } else { 0.0 },
+                anim,
                 false,
                 pal,
                 scale,
@@ -2823,27 +3225,41 @@ impl Renderer {
                 .get(*idx)
                 .map(|a| a.current)
                 .unwrap_or(if on { 1.0 } else { 0.0 });
-            let bg = lerp_color(pal.card_bg, pal.active, anim);
-            let ic = lerp_color(pal.ink, pal.switch_knob, anim);
-            self.fill_round_rect(
+            let pulse = &state.pulse_quick[(*idx).min(7)];
+            let anim_c = anim.clamp(0.0, 1.0);
+            let pop = Self::android_pop_scale(pulse, self.frame_now);
+            let d = 44.0 * pop;
+            let bx = cx - d * 0.5;
+            let by = y + 22.0 - d * 0.5;
+            // Android Material You shape morph: squircle (13px) OFF -> full circle (22px) ON
+            let morph_r = lerp(13.0, d * 0.5, anim_c);
+            let bg = lerp_color(pal.card_bg, pal.active, anim_c);
+            let ic = lerp_color(pal.ink, pal.switch_knob, anim_c);
+            self.fill_round_rect(pixmap, bx, by, d, d, morph_r, with_alpha(bg, alpha), scale);
+            self.draw_android_tile_ripple(
                 pixmap,
-                cx - 22.0,
-                y,
-                44.0,
-                44.0,
-                22.0,
-                with_alpha(bg, alpha),
+                bx,
+                by,
+                d,
+                d,
+                morph_r,
+                pulse,
+                rgba(255, 255, 255, 1.0),
                 scale,
+                alpha,
             );
-            draw_icon(
+            self.draw_android_icon(
                 pixmap,
                 *icon,
-                (cx - 10.0) * scale,
-                (y + 12.0) * scale,
-                20.0 * scale,
+                cx - 10.0,
+                y + 12.0,
+                20.0,
                 with_alpha(ic, alpha),
+                pulse,
+                scale,
+                alpha,
             );
-            let label_col = lerp_color(pal.dim, pal.ink, anim);
+            let label_col = lerp_color(pal.dim, pal.ink, anim_c);
             self.draw_text_center(
                 pixmap,
                 label,

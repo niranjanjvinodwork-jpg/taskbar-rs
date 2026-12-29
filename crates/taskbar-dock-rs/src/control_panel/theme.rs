@@ -331,6 +331,24 @@ pub fn spring_macos(t: f32) -> f32 {
     1.0 - (-7.2 * t).exp() * (t * 8.4).cos()
 }
 
+/// Snappy Android Material 3 expressive spring curve with crisp launch and subtle bounce.
+#[inline]
+pub fn spring_android(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t == 0.0 || t == 1.0 {
+        return t;
+    }
+    1.0 - (-6.8 * t).exp() * (t * 10.6).cos()
+}
+
+/// Fast ease-out cubic used for Material You circular ripple expansion and fades.
+#[inline]
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    1.0 - inv * inv * inv
+}
+
 impl std::str::FromStr for GlassTheme {
     type Err = std::convert::Infallible;
 
@@ -343,5 +361,30 @@ impl std::str::FromStr for GlassTheme {
             "whiskyfire" | "whisky" => GlassTheme::WhiskyFire,
             _ => GlassTheme::Daylight,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_android_hits_endpoints_and_overshoots() {
+        assert_eq!(spring_android(0.0), 0.0);
+        assert_eq!(spring_android(1.0), 1.0);
+        let peak = (1..100)
+            .map(|i| spring_android(i as f32 / 100.0))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            peak > 1.02,
+            "expected subtle Material 3 overshoot, got {peak}"
+        );
+    }
+
+    #[test]
+    fn ease_out_cubic_is_monotonic_between_zero_and_one() {
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert!(ease_out_cubic(0.5) > 0.5);
     }
 }

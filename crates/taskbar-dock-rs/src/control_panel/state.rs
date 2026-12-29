@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use super::system::{LiveSnapshot, LocalDateTime, SystemBackend};
-use super::theme::{spring_macos, GlassTheme, Skin};
+use super::theme::{spring_android, GlassTheme, Skin};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -96,7 +96,7 @@ impl AnimVal {
         }
         let elapsed = now.duration_since(self.started_at).as_secs_f32();
         let t = (elapsed / self.duration_s.max(0.001)).clamp(0.0, 1.0);
-        let e = spring_macos(t);
+        let e = spring_android(t);
         self.current = self.start + (self.target - self.start) * e;
         if t >= 1.0 {
             self.current = self.target;
@@ -104,6 +104,51 @@ impl AnimVal {
         } else {
             true
         }
+    }
+}
+
+/// One-shot impulse triggered whenever a function toggles ON or OFF.
+/// Drives Android Material You circular ripples, tactile squash-and-bounce,
+/// and per-function icon micro-motion without costing CPU when idle.
+#[derive(Clone, Copy, Debug)]
+pub struct TogglePulse {
+    pub started_at: Instant,
+    pub turning_on: bool,
+    pub duration_s: f32,
+}
+
+impl TogglePulse {
+    pub fn idle(now: Instant) -> Self {
+        Self {
+            started_at: now - Duration::from_secs(5),
+            turning_on: false,
+            duration_s: 0.42,
+        }
+    }
+
+    pub fn fire(&mut self, turning_on: bool) {
+        self.started_at = Instant::now();
+        self.turning_on = turning_on;
+    }
+
+    pub fn settle(&mut self, now: Instant) {
+        self.started_at = now - Duration::from_secs(5);
+    }
+
+    /// Returns `Some((progress_0_to_1, turning_on))` while animating, else `None`.
+    #[inline]
+    pub fn progress(&self, now: Instant) -> Option<(f32, bool)> {
+        let elapsed = now.duration_since(self.started_at).as_secs_f32();
+        if elapsed < 0.0 || elapsed >= self.duration_s {
+            None
+        } else {
+            Some(((elapsed / self.duration_s).clamp(0.0, 1.0), self.turning_on))
+        }
+    }
+
+    #[inline]
+    pub fn is_active(&self, now: Instant) -> bool {
+        now.duration_since(self.started_at).as_secs_f32() < self.duration_s
     }
 }
 
@@ -154,6 +199,12 @@ pub struct AppState {
     pub anim_mute: AnimVal,
     pub anim_brightness: AnimVal,
     pub anim_volume: AnimVal,
+
+    // One-shot Android Material You ripple/bounce impulses on ON/OFF toggles
+    pub pulse_wifi: TogglePulse,
+    pub pulse_bt: TogglePulse,
+    pub pulse_mute: TogglePulse,
+    pub pulse_quick: [TogglePulse; 8],
 
     // Sub-view state
     pub power_mode: PowerMode,
@@ -269,6 +320,10 @@ impl AppState {
             anim_mute: AnimVal::new(0.0, 0.28),
             anim_brightness: AnimVal::new(75.0, 0.18),
             anim_volume: AnimVal::new(50.0, 0.18),
+            pulse_wifi: TogglePulse::idle(now),
+            pulse_bt: TogglePulse::idle(now),
+            pulse_mute: TogglePulse::idle(now),
+            pulse_quick: [TogglePulse::idle(now); 8],
             power_mode: PowerMode::Balanced,
             notifications: Vec::new(),
             dragging_brightness: false,
@@ -400,6 +455,13 @@ impl AppState {
         self.anim_mute.current = self.anim_mute.target;
         self.anim_brightness.current = self.anim_brightness.target;
         self.anim_volume.current = self.anim_volume.target;
+        let now = Instant::now();
+        self.pulse_wifi.settle(now);
+        self.pulse_bt.settle(now);
+        self.pulse_mute.settle(now);
+        for p in &mut self.pulse_quick {
+            p.settle(now);
+        }
     }
 
     pub fn set_view(&mut self, next: View) {
@@ -452,9 +514,11 @@ impl AppState {
         self.wifi_on = !self.wifi_on;
         self.anim_wifi
             .set_target(if self.wifi_on { 1.0 } else { 0.0 });
+        self.pulse_wifi.fire(self.wifi_on);
         if self.wifi_on && self.airplane {
             self.airplane = false;
             self.anim_quick[3].set_target(0.0);
+            self.pulse_quick[3].fire(false);
         }
         self.wifi_name = if self.wifi_on {
             "Connecting...".into()
@@ -469,9 +533,11 @@ impl AppState {
     pub fn toggle_bt(&mut self) {
         self.bt_on = !self.bt_on;
         self.anim_bt.set_target(if self.bt_on { 1.0 } else { 0.0 });
+        self.pulse_bt.fire(self.bt_on);
         if self.bt_on && self.airplane {
             self.airplane = false;
             self.anim_quick[3].set_target(0.0);
+            self.pulse_quick[3].fire(false);
         }
         self.radio_busy_until = Instant::now() + Duration::from_millis(2500);
         SystemBackend::set_bluetooth(self.bt_on);
@@ -496,11 +562,19 @@ impl AppState {
             3 => {
                 self.airplane = !self.airplane;
                 if self.airplane {
+                    let had_wifi = self.wifi_on;
+                    let had_bt = self.bt_on;
                     self.wifi_on = false;
                     self.bt_on = false;
                     self.wifi_name = "Off".into();
                     self.anim_wifi.set_target(0.0);
                     self.anim_bt.set_target(0.0);
+                    if had_wifi {
+                        self.pulse_wifi.fire(false);
+                    }
+                    if had_bt {
+                        self.pulse_bt.fire(false);
+                    }
                     self.radio_busy_until = Instant::now() + Duration::from_millis(2800);
                     SystemBackend::set_wifi(false);
                     SystemBackend::set_bluetooth(false);
@@ -526,6 +600,7 @@ impl AppState {
         if idx < 8 {
             let on = self.quick_state(idx);
             self.anim_quick[idx].set_target(if on { 1.0 } else { 0.0 });
+            self.pulse_quick[idx].fire(if idx == 7 { true } else { on });
         }
     }
 
@@ -584,6 +659,7 @@ impl AppState {
         self.muted = !self.muted;
         self.anim_mute
             .set_target(if self.muted { 1.0 } else { 0.0 });
+        self.pulse_mute.fire(self.muted);
         SystemBackend::set_muted(self.muted);
     }
 
@@ -670,6 +746,12 @@ impl AppState {
         active |= self.anim_volume.tick(now);
         for a in &mut self.anim_quick {
             active |= a.tick(now);
+        }
+        active |= self.pulse_wifi.is_active(now);
+        active |= self.pulse_bt.is_active(now);
+        active |= self.pulse_mute.is_active(now);
+        for p in &self.pulse_quick {
+            active |= p.is_active(now);
         }
 
         if now.duration_since(self.open_at).as_secs_f32() < 0.80 {
