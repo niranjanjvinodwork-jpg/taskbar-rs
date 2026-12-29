@@ -672,6 +672,85 @@ impl Canvas {
         }
     }
 
+    /// Crisp vector icon for Notch RS (dark capsule notch with subtle emerald indicator & rim).
+    pub fn draw_notch_rs_icon(&mut self, x: f32, y: f32, size: f32) {
+        let pad = size * 0.08;
+        let bg = size - pad * 2.0;
+        let r = bg * 0.24;
+        self.draw_rounded_rect(x + pad, y + pad, bg, bg, r, (18, 22, 32, 245));
+        // Subtle glossy inner rim
+        self.draw_rounded_rect(
+            x + pad + 1.0,
+            y + pad + 1.0,
+            bg - 2.0,
+            bg * 0.42,
+            r * 0.85,
+            (255, 255, 255, 24),
+        );
+        // Dynamic Island / Notch capsule
+        let nw = bg * 0.72;
+        let nh = bg * 0.28;
+        let nx = x + (size - nw) * 0.5;
+        let ny = y + pad + bg * 0.18;
+        self.draw_rounded_rect(nx, ny, nw, nh, nh * 0.5, (4, 6, 10, 255));
+        // Glowing camera / active dot inside notch
+        let dr = (nh * 0.28).max(1.8);
+        self.draw_rounded_rect(
+            nx + nw - nh * 0.52 - dr,
+            ny + (nh - dr * 2.0) * 0.5,
+            dr * 2.0,
+            dr * 2.0,
+            dr,
+            (56, 224, 152, 255),
+        );
+        // Bottom subtle glass dock wave line
+        let lw = bg * 0.46;
+        let lh = (bg * 0.08).max(1.6);
+        self.draw_rounded_rect(
+            x + (size - lw) * 0.5,
+            y + pad + bg * 0.70,
+            lw,
+            lh,
+            lh * 0.5,
+            (125, 211, 252, 220),
+        );
+    }
+
+    /// Crisp vector icon for Taskbar RS (OriginOS 7 Liquid Glass dock pill with 3 luminous tiles).
+    pub fn draw_taskbar_rs_icon(&mut self, x: f32, y: f32, size: f32) {
+        let pad = size * 0.08;
+        let bg = size - pad * 2.0;
+        let r = bg * 0.24;
+        self.draw_rounded_rect(x + pad, y + pad, bg, bg, r, (28, 72, 118, 245));
+        self.draw_rounded_rect(
+            x + pad + 1.0,
+            y + pad + 1.0,
+            bg - 2.0,
+            bg * 0.44,
+            r * 0.85,
+            (255, 255, 255, 42),
+        );
+        // Glass dock pill near the bottom
+        let pw = bg * 0.82;
+        let ph = bg * 0.34;
+        let px = x + (size - pw) * 0.5;
+        let py = y + pad + bg * 0.52;
+        self.draw_rounded_rect(px, py, pw, ph, ph * 0.5, (235, 248, 255, 195));
+        // 3 mini glowing app dots inside the dock pill
+        let ds = ph * 0.48;
+        let gap = (pw - ds * 3.0) / 4.0;
+        let colors = [
+            (56, 189, 248, 255),
+            (255, 255, 255, 255),
+            (96, 224, 182, 255),
+        ];
+        for (i, col) in colors.iter().enumerate() {
+            let dx = px + gap + i as f32 * (ds + gap);
+            let dy = py + (ph - ds) * 0.5;
+            self.draw_rounded_rect(dx, dy, ds, ds, ds * 0.32, *col);
+        }
+    }
+
     /// Render a Muelle-style glass pill with exact tint, optional 6-stop optical meniscus coating,
     /// top sheen, optional 4.8s shimmer sweep, inner refractive bevel, and outer specular rim.
     #[allow(clippy::too_many_arguments)]
@@ -1007,6 +1086,19 @@ mod tests {
             "close icon center should be opaque"
         );
         assert_eq!(c.pixels[0], 0, "corner should stay transparent");
+    }
+
+    #[test]
+    fn notch_and_taskbar_rs_icons_render_non_transparent_pixels() {
+        let mut c1 = Canvas::new(40, 40);
+        c1.draw_notch_rs_icon(0.0, 0.0, 40.0);
+        assert!(((c1.pixels[20 * 40 + 20] >> 24) & 0xFF) > 200);
+        assert_eq!(c1.pixels[0], 0);
+
+        let mut c2 = Canvas::new(40, 40);
+        c2.draw_taskbar_rs_icon(0.0, 0.0, 40.0);
+        assert!(((c2.pixels[20 * 40 + 20] >> 24) & 0xFF) > 150);
+        assert_eq!(c2.pixels[0], 0);
     }
 
     #[test]

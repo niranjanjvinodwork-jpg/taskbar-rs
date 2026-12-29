@@ -3213,7 +3213,20 @@ fn render_and_present(state: &mut AppState) {
             } else if slot_i < win_len + custom_len {
                 let c_idx = slot_i - win_len;
                 let custom = &state.custom_tray_apps[c_idx];
-                if let Some(ref bmp) = custom.icon {
+                let custom_fname = std::path::Path::new(&custom.path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let has_snap = !custom_fname.is_empty()
+                    && state
+                        .icon_cache
+                        .contains_key(&format!("tray-snap:{custom_fname}"));
+                if !has_snap && custom.label.eq_ignore_ascii_case("Notch RS") {
+                    state.canvas.draw_notch_rs_icon(ix, iy, icon_s);
+                } else if !has_snap && custom.label.eq_ignore_ascii_case("Taskbar RS") {
+                    state.canvas.draw_taskbar_rs_icon(ix, iy, icon_s);
+                } else if let Some(ref bmp) = custom.icon {
                     state.canvas.blit_icon_bilinear(bmp, ix, iy, icon_s, icon_s);
                 } else {
                     state.canvas.draw_rounded_rect(

@@ -35,10 +35,13 @@ impl Material {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
-    /// Neutral lens-like glass (Muelle Liquid Glass — default).
+    /// Realistic light OriginOS 7 dew-crystal liquid glass (default).
     #[default]
     #[serde(rename = "liquidGlass")]
     LiquidGlass,
+    /// Natural dark OriginOS 7 misty-quartz liquid glass.
+    #[serde(rename = "liquidMist")]
+    LiquidMist,
     /// Diffuse frosted glass following Windows' light/dark palette.
     Frosted,
     /// Barely tinted glass with a bright rim. Always light-on-dark content.
@@ -52,8 +55,9 @@ pub enum Appearance {
 }
 
 impl Appearance {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::LiquidGlass,
+        Self::LiquidMist,
         Self::Frosted,
         Self::Clear,
         Self::Dark,
@@ -64,7 +68,8 @@ impl Appearance {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::LiquidGlass => "Liquid Glass",
+            Self::LiquidGlass => "Liquid Glass · Origin Dew",
+            Self::LiquidMist => "Liquid Glass · Origin Mist",
             Self::Frosted => "Frosted",
             Self::Clear => "Clear",
             Self::Dark => "Dark",
@@ -77,6 +82,7 @@ impl Appearance {
     pub const fn config_key(self) -> &'static str {
         match self {
             Self::LiquidGlass => "liquidglass",
+            Self::LiquidMist => "liquidmist",
             Self::Frosted => "frosted",
             Self::Clear => "clear",
             Self::Dark => "dark",
@@ -91,6 +97,7 @@ impl FromStr for Appearance {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s.trim().to_ascii_lowercase().as_str() {
+            "liquidmist" | "mist" | "originmist" => Self::LiquidMist,
             "frosted" => Self::Frosted,
             "clear" => Self::Clear,
             "dark" => Self::Dark,
@@ -149,40 +156,40 @@ impl FromStr for VisibilityMode {
     }
 }
 
-/// Curved-glass optical meniscus gradient stops (top to bottom).
+/// OriginOS 7 curved-glass optical meniscus gradient stops (top to bottom).
 pub const LENS_COATING_LIGHT: [(f32, Rgba); 6] = [
-    (0.0, (255, 255, 255, 108)),
-    (0.14, (255, 255, 255, 26)),
-    (0.42, (255, 255, 255, 0)),
-    (0.76, (16, 24, 38, 18)),
-    (0.92, (255, 255, 255, 28)),
-    (1.0, (255, 255, 255, 86)),
+    (0.0, (255, 255, 255, 138)),
+    (0.14, (238, 250, 255, 42)),
+    (0.44, (255, 255, 255, 0)),
+    (0.76, (18, 42, 62, 16)),
+    (0.92, (230, 248, 255, 42)),
+    (1.0, (255, 255, 255, 112)),
 ];
 
 pub const LENS_COATING_DARK: [(f32, Rgba); 6] = [
-    (0.0, (235, 245, 255, 72)),
-    (0.15, (225, 238, 255, 14)),
-    (0.44, (225, 238, 255, 0)),
-    (0.76, (0, 4, 12, 34)),
-    (0.92, (215, 234, 255, 22)),
-    (1.0, (235, 246, 255, 60)),
+    (0.0, (218, 242, 255, 96)),
+    (0.16, (185, 224, 248, 22)),
+    (0.46, (220, 240, 255, 0)),
+    (0.76, (4, 12, 24, 42)),
+    (0.92, (165, 220, 245, 28)),
+    (1.0, (225, 246, 255, 76)),
 ];
 
 /// Inner refractive bevel drawn 1px inside the outer specular rim for Liquid Glass.
 pub const LENS_BEVEL_LIGHT: [(f32, Rgba); 5] = [
-    (0.0, (255, 255, 255, 118)),
-    (0.28, (255, 255, 255, 14)),
+    (0.0, (255, 255, 255, 148)),
+    (0.28, (230, 248, 255, 24)),
     (0.55, (0, 0, 0, 0)),
-    (0.80, (12, 20, 34, 24)),
-    (1.0, (255, 255, 255, 84)),
+    (0.80, (16, 36, 56, 22)),
+    (1.0, (255, 255, 255, 108)),
 ];
 
 pub const LENS_BEVEL_DARK: [(f32, Rgba); 5] = [
-    (0.0, (232, 244, 255, 86)),
-    (0.28, (220, 236, 255, 10)),
+    (0.0, (210, 240, 255, 108)),
+    (0.28, (180, 225, 250, 16)),
     (0.55, (0, 0, 0, 0)),
-    (0.80, (0, 0, 0, 44)),
-    (1.0, (222, 238, 255, 64)),
+    (0.80, (0, 4, 12, 46)),
+    (1.0, (190, 230, 252, 74)),
 ];
 
 /// Resolved palette shared across the dock pills, tooltip, preview card, and Control Panel RS.
@@ -208,8 +215,9 @@ pub struct MuellePalette {
 impl MuellePalette {
     /// Resolve an [`Appearance`] against the system light-mode preference.
     ///
-    /// For `LiquidGlass` and `Frosted`, `system_light` picks light vs dark glass;
-    /// explicit `Light`, `Dark`, and `Clear` always use their signature palette.
+    /// - `LiquidGlass` (**Origin Dew**) always uses realistic light mineral dew glass.
+    /// - `LiquidMist` (**Origin Mist**) always uses natural dark smoky quartz glass.
+    /// - `Frosted` and `Auto` follow `system_light`.
     #[must_use]
     pub const fn resolve(choice: Appearance, system_light: bool) -> Self {
         let (material, light) = match choice {
@@ -218,7 +226,8 @@ impl MuellePalette {
             Appearance::Dark => (Material::Standard, false),
             Appearance::Frosted => (Material::Frosted, system_light),
             Appearance::Clear => (Material::Clear, false),
-            Appearance::LiquidGlass => (Material::LiquidGlass, system_light),
+            Appearance::LiquidGlass => (Material::LiquidGlass, true),
+            Appearance::LiquidMist => (Material::LiquidGlass, false),
         };
         let tint = match (material, light) {
             (Material::Standard, true) => (240, 242, 246, 178),
@@ -226,8 +235,10 @@ impl MuellePalette {
             (Material::Frosted, true) => (248, 250, 253, 206),
             (Material::Frosted, false) => (34, 38, 46, 206),
             (Material::Clear, _) => (24, 28, 36, 98),
-            (Material::LiquidGlass, true) => (246, 250, 255, 168),
-            (Material::LiquidGlass, false) => (18, 24, 34, 178),
+            // Origin Dew: crystal-clear airy pearl-sky glass
+            (Material::LiquidGlass, true) => (240, 248, 254, 152),
+            // Origin Mist: natural smoky twilight-teal quartz glass
+            (Material::LiquidGlass, false) => (18, 28, 40, 166),
         };
         let panel_tint = match (material, light) {
             (Material::Standard, true) => (246, 246, 248, 232),
@@ -235,16 +246,16 @@ impl MuellePalette {
             (Material::Frosted, true) => (246, 248, 252, 236),
             (Material::Frosted, false) => (36, 40, 48, 236),
             (Material::Clear, _) => (24, 26, 32, 208),
-            (Material::LiquidGlass, true) => (244, 248, 254, 228),
-            (Material::LiquidGlass, false) => (22, 28, 38, 228),
+            (Material::LiquidGlass, true) => (238, 247, 253, 214),
+            (Material::LiquidGlass, false) => (16, 26, 38, 216),
         };
         let (sheen, rim) = match (material, light) {
             (Material::Standard, _) => (38, [150, 40, 30, 105]),
             (Material::Frosted, true) => (46, [190, 60, 50, 135]),
             (Material::Frosted, false) => (30, [115, 35, 28, 90]),
             (Material::Clear, _) => (56, [235, 80, 60, 190]),
-            (Material::LiquidGlass, true) => (64, [255, 68, 24, 235]),
-            (Material::LiquidGlass, false) => (48, [245, 56, 20, 205]),
+            (Material::LiquidGlass, true) => (76, [255, 84, 36, 245]),
+            (Material::LiquidGlass, false) => (58, [235, 72, 28, 225]),
         };
         Self {
             material,
@@ -352,9 +363,13 @@ mod tests {
     #[test]
     fn resolve_enables_lens_only_for_liquid_glass() {
         for sys_light in [false, true] {
-            let lg = MuellePalette::resolve(Appearance::LiquidGlass, sys_light);
-            assert!(lg.lens);
-            assert_eq!(lg.light, sys_light);
+            let dew = MuellePalette::resolve(Appearance::LiquidGlass, sys_light);
+            assert!(dew.lens);
+            assert!(dew.light);
+
+            let mist = MuellePalette::resolve(Appearance::LiquidMist, sys_light);
+            assert!(mist.lens);
+            assert!(!mist.light);
 
             let dark = MuellePalette::resolve(Appearance::Dark, sys_light);
             assert!(!dark.lens);

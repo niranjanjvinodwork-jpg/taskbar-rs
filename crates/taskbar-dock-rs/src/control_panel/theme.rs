@@ -59,9 +59,11 @@ impl std::str::FromStr for Skin {
     }
 }
 
-/// All 6 Glassline wallpaper/glass themes.
+/// All 8 glass themes (2 OriginOS 7 Liquid Glass + 6 classic Glassline themes).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlassTheme {
+    OriginDew,
+    OriginMist,
     Daylight,
     Laekjavik,
     AlaskanAurora,
@@ -71,7 +73,9 @@ pub enum GlassTheme {
 }
 
 impl GlassTheme {
-    pub const ALL: [GlassTheme; 6] = [
+    pub const ALL: [GlassTheme; 8] = [
+        GlassTheme::OriginDew,
+        GlassTheme::OriginMist,
         GlassTheme::Daylight,
         GlassTheme::Laekjavik,
         GlassTheme::AlaskanAurora,
@@ -82,6 +86,8 @@ impl GlassTheme {
 
     pub fn name(self) -> &'static str {
         match self {
+            GlassTheme::OriginDew => "Origin Dew",
+            GlassTheme::OriginMist => "Origin Mist",
             GlassTheme::Daylight => "Daylight",
             GlassTheme::Laekjavik => "Laekjavik",
             GlassTheme::AlaskanAurora => "Aurora",
@@ -94,16 +100,35 @@ impl GlassTheme {
     pub fn is_dark(self) -> bool {
         matches!(
             self,
-            GlassTheme::AlaskanAurora
+            GlassTheme::OriginMist
+                | GlassTheme::AlaskanAurora
                 | GlassTheme::Midnight
                 | GlassTheme::RainPane
                 | GlassTheme::WhiskyFire
         )
     }
 
+    pub fn is_liquid_glass(self) -> bool {
+        matches!(self, GlassTheme::OriginDew | GlassTheme::OriginMist)
+    }
+
     /// Backdrop gradient colors (top, mid, bottom, bloom_primary, bloom_secondary)
     pub fn backdrop_colors(self) -> (Color, Color, Color, Color, Color) {
         match self {
+            GlassTheme::OriginDew => (
+                rgba(226, 240, 250, 1.0),
+                rgba(202, 224, 238, 1.0),
+                rgba(156, 192, 212, 1.0),
+                rgba(168, 224, 245, 0.48),
+                rgba(255, 255, 255, 0.65),
+            ),
+            GlassTheme::OriginMist => (
+                rgba(10, 18, 28, 1.0),
+                rgba(16, 28, 42, 1.0),
+                rgba(9, 16, 26, 1.0),
+                rgba(92, 196, 236, 0.28),
+                rgba(128, 178, 228, 0.20),
+            ),
             GlassTheme::Daylight => (
                 rgba(220, 236, 250, 1.0),
                 rgba(190, 212, 232, 1.0),
@@ -151,6 +176,27 @@ impl GlassTheme {
 
     pub fn palette(self) -> Palette {
         match self {
+            GlassTheme::OriginDew => Palette {
+                glass_tint: rgba(238, 247, 253, 0.72),
+                glass_inner_border: rgba(255, 255, 255, 0.86),
+                active: rgba(0x0a, 0x6b, 0xa8, 1.0),
+                switch_on: rgba(0x0a, 0x7a, 0xb8, 1.0),
+                card_bg: rgba(255, 255, 255, 0.36),
+                card_active_bg: rgba(0x0a, 0x7a, 0xb8, 0.18),
+                hover_bg: rgba(255, 255, 255, 0.42),
+                ..Palette::light()
+            },
+            GlassTheme::OriginMist => Palette {
+                glass_tint: rgba(16, 26, 38, 0.78),
+                glass_inner_border: rgba(208, 236, 255, 0.34),
+                active: rgba(0x7c, 0xd4, 0xff, 1.0),
+                switch_on: rgba(0x88, 0xd8, 0xff, 0.96),
+                switch_knob: rgba(0x0f, 0x1e, 0x2e, 1.0),
+                card_bg: rgba(220, 240, 255, 0.08),
+                card_active_bg: rgba(0x7c, 0xd4, 0xff, 0.20),
+                hover_bg: rgba(220, 240, 255, 0.14),
+                ..Palette::dark()
+            },
             GlassTheme::Daylight => Palette::light(),
             GlassTheme::Laekjavik => Palette {
                 glass_tint: rgba(232, 238, 246, 0.62),
@@ -354,6 +400,8 @@ impl std::str::FromStr for GlassTheme {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Ok(match s.trim().to_ascii_lowercase().as_str() {
+            "origin dew" | "origindew" | "dew" | "liquidglass" => GlassTheme::OriginDew,
+            "origin mist" | "originmist" | "mist" | "liquidmist" => GlassTheme::OriginMist,
             "laekjavik" => GlassTheme::Laekjavik,
             "aurora" | "alaskanaurora" => GlassTheme::AlaskanAurora,
             "midnight" => GlassTheme::Midnight,

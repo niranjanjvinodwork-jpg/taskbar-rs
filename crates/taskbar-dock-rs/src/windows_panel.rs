@@ -848,13 +848,8 @@ pub fn sync_muelle_appearance(appearance: dock_anim_core::Appearance, sys_light:
         return;
     };
     let target = match appearance {
-        dock_anim_core::Appearance::LiquidGlass => {
-            if sys_light {
-                GlassTheme::Daylight
-            } else {
-                GlassTheme::RainPane
-            }
-        }
+        dock_anim_core::Appearance::LiquidGlass => GlassTheme::OriginDew,
+        dock_anim_core::Appearance::LiquidMist => GlassTheme::OriginMist,
         dock_anim_core::Appearance::Frosted => {
             if sys_light {
                 GlassTheme::Laekjavik
@@ -867,14 +862,15 @@ pub fn sync_muelle_appearance(appearance: dock_anim_core::Appearance, sys_light:
         dock_anim_core::Appearance::Light => GlassTheme::Daylight,
         dock_anim_core::Appearance::Auto => {
             if sys_light {
-                GlassTheme::Daylight
+                GlassTheme::OriginDew
             } else {
-                GlassTheme::RainPane
+                GlassTheme::OriginMist
             }
         }
     };
     if let Ok(mut host) = m.try_lock() {
         host.state.theme = target;
+        host.state.dark_mode = target.is_dark();
         host.dirty_content = true;
         if !matches!(host.phase, FadePhase::Hidden) {
             let (sw, sh) = screen_size();

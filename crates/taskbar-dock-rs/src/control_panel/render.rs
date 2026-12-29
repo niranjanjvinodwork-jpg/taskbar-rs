@@ -361,7 +361,21 @@ impl Renderer {
         let mut pb = PathBuilder::new();
         rounded_rect_path(&mut pb, x, y, w, h, r);
         if let Some(path) = pb.finish() {
-            let (top_tint, mid_tint, bot_tint) = if state.theme.is_dark() {
+            let (top_tint, mid_tint, bot_tint) = if state.theme == GlassTheme::OriginDew {
+                // OriginOS 7 · Origin Dew (realistic airy light mineral liquid glass)
+                (
+                    rgba(248, 252, 255, 0.86 * alpha_mult),
+                    rgba(232, 244, 252, 0.78 * alpha_mult),
+                    rgba(216, 234, 246, 0.84 * alpha_mult),
+                )
+            } else if state.theme == GlassTheme::OriginMist {
+                // OriginOS 7 · Origin Mist (natural smoky twilight-quartz liquid glass)
+                (
+                    rgba(28, 42, 58, 0.84 * alpha_mult),
+                    rgba(16, 26, 38, 0.80 * alpha_mult),
+                    rgba(12, 20, 32, 0.88 * alpha_mult),
+                )
+            } else if state.theme.is_dark() {
                 (
                     rgba(32, 40, 56, 0.90 * alpha_mult),
                     rgba(22, 26, 36, 0.88 * alpha_mult),
@@ -393,19 +407,55 @@ impl Renderer {
                 pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
             }
 
+            // OriginOS 7 Liquid Glass optical meniscus coating (top specular + bottom bounce light)
+            if state.theme.is_liquid_glass() {
+                let (top_c, mid_c, bot_c) = if state.theme == GlassTheme::OriginDew {
+                    (
+                        rgba(255, 255, 255, 0.48 * alpha_mult),
+                        rgba(255, 255, 255, 0.0),
+                        rgba(195, 232, 252, 0.24 * alpha_mult),
+                    )
+                } else {
+                    (
+                        rgba(210, 238, 255, 0.22 * alpha_mult),
+                        rgba(210, 238, 255, 0.0),
+                        rgba(142, 208, 242, 0.14 * alpha_mult),
+                    )
+                };
+                if let Some(meniscus) = LinearGradient::new(
+                    Point::from_xy(x, y),
+                    Point::from_xy(x, y + h),
+                    vec![
+                        GradientStop::new(0.0, top_c),
+                        GradientStop::new(0.18, mid_c),
+                        GradientStop::new(0.84, mid_c),
+                        GradientStop::new(1.0, bot_c),
+                    ],
+                    SpreadMode::Pad,
+                    Transform::identity(),
+                ) {
+                    let p = Paint {
+                        shader: meniscus,
+                        anti_alias: true,
+                        ..Paint::default()
+                    };
+                    pixmap.fill_path(&path, &p, FillRule::Winding, tf, None);
+                }
+            }
+
             // Smooth specular glass light sweep gliding across the panel on open (zero idle cost).
             if open_elapsed < 0.72 {
                 let s = (open_elapsed / 0.72).clamp(0.0, 1.0);
                 let ease = ease_horizon(s);
                 let sheen_x = lerp(-w * 0.55, w * 1.15, ease);
-                let fade = (1.0 - s).powf(1.2) * 0.16 * alpha_mult;
+                let fade = (1.0 - s).powf(1.2) * 0.18 * alpha_mult;
                 if fade > 0.002 {
                     if let Some(sheen) = LinearGradient::new(
                         Point::from_xy(x + sheen_x - 90.0, y),
                         Point::from_xy(x + sheen_x + 90.0, y + 120.0),
                         vec![
                             GradientStop::new(0.0, rgba(255, 255, 255, 0.0)),
-                            GradientStop::new(0.5, rgba(165, 224, 255, fade)),
+                            GradientStop::new(0.5, rgba(215, 242, 255, fade)),
                             GradientStop::new(1.0, rgba(255, 255, 255, 0.0)),
                         ],
                         SpreadMode::Pad,
@@ -421,9 +471,18 @@ impl Renderer {
                 }
             }
 
-            // Luminous cyan glass rim matching the taskbar dock (brighter pulse during entrance).
-            let rim_boost = (1.0 - (open_elapsed / 0.65).clamp(0.0, 1.0)) * 0.30;
-            let border_col = if state.theme.is_dark() {
+            // Double bevel optical glass rim (bright Fresnel top edge + inner thickness stroke)
+            let rim_boost = (1.0 - (open_elapsed / 0.65).clamp(0.0, 1.0)) * 0.28;
+            let border_col = if state.theme == GlassTheme::OriginDew {
+                rgba(
+                    255,
+                    255,
+                    255,
+                    (0.82 + rim_boost * 0.5).min(1.0) * alpha_mult,
+                )
+            } else if state.theme == GlassTheme::OriginMist {
+                rgba(195, 232, 255, (0.44 + rim_boost) * alpha_mult)
+            } else if state.theme.is_dark() {
                 rgba(115, 208, 255, (0.48 + rim_boost) * alpha_mult)
             } else {
                 with_alpha(pal.glass_inner_border, alpha_mult)
@@ -432,10 +491,37 @@ impl Renderer {
             stroke_paint.set_color(border_col);
             stroke_paint.anti_alias = true;
             let st = Stroke {
-                width: 1.6,
+                width: 1.5,
                 ..Stroke::default()
             };
             pixmap.stroke_path(&path, &stroke_paint, &st, tf, None);
+
+            if state.theme.is_liquid_glass() {
+                let mut inner_pb = PathBuilder::new();
+                rounded_rect_path(
+                    &mut inner_pb,
+                    x + 1.5,
+                    y + 1.5,
+                    w - 3.0,
+                    h - 3.0,
+                    (r - 1.5).max(1.0),
+                );
+                if let Some(inner_path) = inner_pb.finish() {
+                    let inner_col = if state.theme == GlassTheme::OriginDew {
+                        rgba(255, 255, 255, 0.36 * alpha_mult)
+                    } else {
+                        rgba(255, 255, 255, 0.14 * alpha_mult)
+                    };
+                    let mut ip = Paint::default();
+                    ip.set_color(inner_col);
+                    ip.anti_alias = true;
+                    let ist = Stroke {
+                        width: 0.9,
+                        ..Stroke::default()
+                    };
+                    pixmap.stroke_path(&inner_path, &ip, &ist, tf, None);
+                }
+            }
         }
     }
 
