@@ -545,15 +545,25 @@ impl AppState {
 
     pub fn toggle_quick(&mut self, idx: usize) {
         match idx {
-            0 => self.dnd = !self.dnd,
+            0 => {
+                self.dnd = !self.dnd;
+                SystemBackend::open_quiet_mode();
+            }
             1 => {
-                if self.dark_mode {
-                    self.set_theme(GlassTheme::Daylight);
-                    SystemBackend::set_dark_mode(false);
+                let target_dark = !self.dark_mode;
+                let next_theme = if self.theme.is_liquid_glass() {
+                    if target_dark {
+                        GlassTheme::OriginMist
+                    } else {
+                        GlassTheme::OriginDew
+                    }
+                } else if target_dark {
+                    GlassTheme::RainPane
                 } else {
-                    self.set_theme(GlassTheme::RainPane);
-                    SystemBackend::set_dark_mode(true);
-                }
+                    GlassTheme::Daylight
+                };
+                self.set_theme(next_theme);
+                SystemBackend::set_dark_mode(target_dark);
             }
             2 => {
                 self.keep_awake = !self.keep_awake;
@@ -578,6 +588,16 @@ impl AppState {
                     self.radio_busy_until = Instant::now() + Duration::from_millis(2800);
                     SystemBackend::set_wifi(false);
                     SystemBackend::set_bluetooth(false);
+                } else {
+                    self.wifi_on = true;
+                    self.bt_on = true;
+                    self.anim_wifi.set_target(1.0);
+                    self.anim_bt.set_target(1.0);
+                    self.pulse_wifi.fire(true);
+                    self.pulse_bt.fire(true);
+                    self.radio_busy_until = Instant::now() + Duration::from_millis(2800);
+                    SystemBackend::set_wifi(true);
+                    SystemBackend::set_bluetooth(true);
                 }
             }
             4 => {

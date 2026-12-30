@@ -894,7 +894,7 @@ impl Renderer {
         );
         self.draw_text(
             pixmap,
-            "Not Playing",
+            "Media Controls",
             x1 + 14.0,
             y + 34.0,
             13.5,

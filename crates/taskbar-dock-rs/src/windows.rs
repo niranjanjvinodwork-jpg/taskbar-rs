@@ -2695,12 +2695,17 @@ fn render_and_present(state: &mut AppState) {
 
     // 2. Draw Apps Dock Pill using the active Muelle glass material & optional shimmer sweep.
     let palette = state.current_palette();
+    let apps_radius = if palette.lens {
+        PILL_HEIGHT * 0.5
+    } else {
+        18.0
+    };
     state.canvas.draw_muelle_glass_pill(
         apps_x,
         pill_top,
         apps_w,
         PILL_HEIGHT,
-        18.0,
+        apps_radius,
         &palette,
         over_apps,
         shimmer_phase,
@@ -2970,8 +2975,20 @@ fn render_and_present(state: &mut AppState) {
 
     let tray_hover_spot = if palette.light {
         (0, 0, 0, 20)
+    } else if palette.lens {
+        (255, 255, 255, 38)
     } else {
         (255, 255, 255, 26)
+    };
+    let tray_radius = if palette.lens {
+        PILL_HEIGHT * 0.5
+    } else {
+        16.0
+    };
+    let spot_radius = if palette.lens {
+        (PILL_HEIGHT - 12.0) * 0.5
+    } else {
+        11.0
     };
 
     if state.settings.tray_pill.unified_pill {
@@ -2982,7 +2999,7 @@ fn render_and_present(state: &mut AppState) {
             pill_top,
             tw,
             PILL_HEIGHT,
-            16.0,
+            tray_radius,
             &palette,
             over_tray,
             shimmer_phase,
@@ -3008,7 +3025,7 @@ fn render_and_present(state: &mut AppState) {
             pill_top,
             cc_group_w,
             PILL_HEIGHT,
-            16.0,
+            tray_radius,
             &palette,
             over_tray,
             shimmer_phase,
@@ -3018,56 +3035,64 @@ fn render_and_present(state: &mut AppState) {
             pill_top,
             nc_w + 12.0,
             PILL_HEIGHT,
-            16.0,
+            tray_radius,
             &palette,
             over_tray,
             shimmer_phase,
         );
     }
 
+    let panel_open = crate::windows_panel::is_panel_open();
+
     // Hover highlight inside System Tray Overflow (^) / Control Center / Notification Center.
     if over_tray && local_x >= ov_base_x && local_x <= ov_base_x + ov_w {
         state.canvas.draw_rounded_rect(
-            ov_base_x + 2.0,
+            ov_base_x + 4.0,
             pill_top + 6.0,
-            ov_w - 4.0,
+            ov_w - 8.0,
             PILL_HEIGHT - 12.0,
-            11.0,
+            spot_radius,
             tray_hover_spot,
         );
-        state.hovered_tooltip = Some((
-            "Tray Apps & Hidden Icons (Right-click for full list)".to_string(),
-            ov_base_x + ov_w * 0.5,
-            pill_top - 10.0,
-        ));
+        if !panel_open {
+            state.hovered_tooltip = Some((
+                "Tray Apps & Hidden Icons (Right-click for full list)".to_string(),
+                ov_base_x + ov_w * 0.5,
+                pill_top - 10.0,
+            ));
+        }
     } else if over_tray && local_x >= cc_base_x && local_x <= cc_base_x + cc_w {
         state.canvas.draw_rounded_rect(
-            cc_base_x + 2.0,
+            cc_base_x + 4.0,
             pill_top + 6.0,
-            cc_w - 4.0,
+            cc_w - 8.0,
             PILL_HEIGHT - 12.0,
-            11.0,
+            spot_radius,
             tray_hover_spot,
         );
-        state.hovered_tooltip = Some((
-            "Control Center (Quick Settings)".to_string(),
-            cc_base_x + cc_w * 0.5,
-            pill_top - 10.0,
-        ));
+        if !panel_open {
+            state.hovered_tooltip = Some((
+                "Control Center (Quick Settings)".to_string(),
+                cc_base_x + cc_w * 0.5,
+                pill_top - 10.0,
+            ));
+        }
     } else if over_tray && local_x >= nc_base_x && local_x <= nc_base_x + nc_w {
         state.canvas.draw_rounded_rect(
-            nc_base_x + 2.0,
+            nc_base_x + 4.0,
             pill_top + 6.0,
-            nc_w - 4.0,
+            nc_w - 8.0,
             PILL_HEIGHT - 12.0,
-            11.0,
+            spot_radius,
             tray_hover_spot,
         );
-        state.hovered_tooltip = Some((
-            "Notification Center".to_string(),
-            nc_base_x + nc_w * 0.5,
-            pill_top - 10.0,
-        ));
+        if !panel_open {
+            state.hovered_tooltip = Some((
+                "Notification Center".to_string(),
+                nc_base_x + nc_w * 0.5,
+                pill_top - 10.0,
+            ));
+        }
     }
 
     // Draw System Tray Overflow chevron (`^`) glyph.
@@ -3285,7 +3310,7 @@ fn render_and_present(state: &mut AppState) {
             pop_y,
             pop_w,
             pop_h,
-            16.0,
+            if palette.lens { 22.0 } else { 16.0 },
             &palette,
             false,
             shimmer_phase,

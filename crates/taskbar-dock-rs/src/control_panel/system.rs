@@ -675,6 +675,32 @@ impl SystemBackend {
         }
     }
 
+    pub fn open_quiet_mode() {
+        #[cfg(target_os = "windows")]
+        {
+            std::thread::spawn(|| {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("cmd")
+                    .creation_flags(0x0800_0000)
+                    .args(["/C", "start", "", "ms-settings:quiethours"])
+                    .spawn();
+            });
+        }
+    }
+
+    pub fn open_airplane_settings() {
+        #[cfg(target_os = "windows")]
+        {
+            std::thread::spawn(|| {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("cmd")
+                    .creation_flags(0x0800_0000)
+                    .args(["/C", "start", "", "ms-settings:network-airplanemode"])
+                    .spawn();
+            });
+        }
+    }
+
     pub fn open_phone_link() {
         #[cfg(target_os = "windows")]
         {
