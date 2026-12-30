@@ -667,274 +667,642 @@ impl Renderer {
         alpha: f32,
         now: Instant,
     ) {
-        let inner_w = PANEL_W - BODY_PAD_X * 2.0;
-        let col_w = (inner_w - COL_GAP) * 0.5;
         let x0 = ox + BODY_PAD_X;
-        let x1 = x0 + col_w + COL_GAP;
-        let mut y = body_y + 12.0;
+        let inner_w = PANEL_W - BODY_PAD_X * 2.0;
+        let gap = 12.0_f32;
+        let half_w = (inner_w - gap) * 0.5;
+        let x1 = x0 + half_w + gap;
+        let y = body_y + 10.0;
 
-        // --- 1. RADIOS (Wi-Fi & Bluetooth) ---
-        let wifi_sub = if state.wifi_on {
-            state.wifi_name.as_str()
+        let card_fill = if state.theme.is_dark() {
+            rgba(255, 255, 255, 0.10)
         } else {
-            "Off"
+            rgba(255, 255, 255, 0.34)
         };
-        let wifi_sub_color = if state.wifi_on {
-            pal.dim
+        let card_rim = if state.theme.is_dark() {
+            rgba(255, 255, 255, 0.24)
         } else {
-            with_alpha(pal.dim, 0.72)
+            rgba(255, 255, 255, 0.72)
         };
-        self.draw_radio_row(
-            pixmap,
-            x0,
-            y,
-            col_w,
-            Icon::Wifi,
-            "Wi-Fi",
-            wifi_sub,
-            wifi_sub_color,
-            state.anim_wifi.current,
-            &state.pulse_wifi,
-            state.hovered == HoverId::WifiRow,
-            state.hovered == HoverId::WifiSwitch,
-            HoverId::WifiRow,
-            HoverId::WifiSwitch,
-            pal,
-            scale,
-            alpha,
-        );
+        let badge_off_bg = rgba(255, 255, 255, 0.16);
+        let badge_on_bg = rgba(226, 245, 255, 0.94);
+        let badge_on_fg = rgba(16, 48, 72, 0.96);
 
-        let bt_sub_str = state.bt_subtitle();
-        let bt_sub_color = if state.bt_on {
-            pal.dim
-        } else {
-            with_alpha(pal.dim, 0.72)
-        };
-        self.draw_radio_row(
-            pixmap,
-            x1,
-            y,
-            col_w,
-            Icon::Bluetooth,
-            "Bluetooth",
-            &bt_sub_str,
-            bt_sub_color,
-            state.anim_bt.current,
-            &state.pulse_bt,
-            state.hovered == HoverId::BtRow,
-            state.hovered == HoverId::BtSwitch,
-            HoverId::BtRow,
-            HoverId::BtSwitch,
-            pal,
-            scale,
-            alpha,
-        );
-
-        y += 58.0;
-        self.draw_divider(pixmap, x0, y, inner_w, pal, scale, alpha);
-        y += 14.0;
-
-        // --- 2. LEVELS (Brightness & Sound 33-tick meters) ---
-        // Brightness
-        let b_hover = state.hovered == HoverId::BrightnessRow;
-        if b_hover {
-            self.fill_round_rect(
-                pixmap,
-                x0 - 4.0,
-                y - 4.0,
-                120.0,
-                40.0,
-                7.0,
-                with_alpha(pal.hover_bg, alpha),
+        let draw_bento_card = |renderer: &Self,
+                               pm: &mut Pixmap,
+                               cx: f32,
+                               cy: f32,
+                               cw: f32,
+                               ch: f32,
+                               r: f32,
+                               hovered: bool| {
+            let bg = if hovered { pal.hover_bg } else { card_fill };
+            renderer.fill_round_rect(pm, cx, cy, cw, ch, r, with_alpha(bg, alpha), scale);
+            renderer.stroke_round_rect(
+                pm,
+                cx + 0.5,
+                cy + 0.5,
+                cw - 1.0,
+                ch - 1.0,
+                (r - 0.5).max(1.0),
+                1.0,
+                with_alpha(card_rim, alpha * if hovered { 1.2 } else { 1.0 }),
                 scale,
             );
+        };
+
+        // --- 1. LEFT TALL CONNECTIVITY GLASS CARD (Wi-Fi / Bluetooth / Hotspot) ---
+        let conn_h = 192.0_f32;
+        draw_bento_card(self, pixmap, x0, y, half_w, conn_h, 24.0, false);
+
+        let conn_rows: [(
+            Icon,
+            &str,
+            String,
+            bool,
+            f32,
+            &TogglePulse,
+            HoverId,
+            HoverId,
+        ); 3] = [
+            (
+                Icon::Wifi,
+                "Wi-Fi",
+                if state.wifi_on {
+                    state.wifi_name.clone()
+                } else {
+                    "Off".to_string()
+                },
+                state.wifi_on,
+                state.anim_wifi.current,
+                &state.pulse_wifi,
+                HoverId::WifiSwitch,
+                HoverId::WifiRow,
+            ),
+            (
+                Icon::Bluetooth,
+                "Bluetooth",
+                state.bt_subtitle(),
+                state.bt_on,
+                state.anim_bt.current,
+                &state.pulse_bt,
+                HoverId::BtSwitch,
+                HoverId::BtRow,
+            ),
+            (
+                Icon::Hotspot,
+                "Nearby",
+                if state.hotspot {
+                    "On".to_string()
+                } else {
+                    "Off".to_string()
+                },
+                state.hotspot,
+                state.anim_quick[4].current,
+                &state.pulse_quick[4],
+                HoverId::Quick(4),
+                HoverId::Quick(4),
+            ),
+        ];
+
+        for (i, (icon, title, sub, is_on, anim, pulse, badge_id, row_id)) in
+            conn_rows.iter().enumerate()
+        {
+            let ry = y + 12.0 + i as f32 * 58.0;
+            let anim_c = anim.clamp(0.0, 1.0);
+            let row_hov = state.hovered == *row_id && *row_id != *badge_id;
+            let badge_hov = state.hovered == *badge_id;
+            if row_hov {
+                self.fill_round_rect(
+                    pixmap,
+                    x0 + 8.0,
+                    ry + 1.0,
+                    half_w - 16.0,
+                    52.0,
+                    16.0,
+                    with_alpha(pal.hover_bg, alpha * 0.7),
+                    scale,
+                );
+            }
+            // Circular liquid-glass icon badge with Android ripple & spring bounce
+            let pop = Self::android_pop_scale(pulse, now);
+            let bd = 38.0 * pop;
+            let bx = x0 + 14.0 + (38.0 - bd) * 0.5;
+            let by = ry + 8.0 + (38.0 - bd) * 0.5;
+            let b_bg = lerp_color(
+                if badge_hov {
+                    rgba(255, 255, 255, 0.28)
+                } else {
+                    badge_off_bg
+                },
+                badge_on_bg,
+                anim_c,
+            );
+            self.fill_round_rect(
+                pixmap,
+                bx,
+                by,
+                bd,
+                bd,
+                bd * 0.5,
+                with_alpha(b_bg, alpha),
+                scale,
+            );
+            self.draw_android_tile_ripple(
+                pixmap,
+                bx,
+                by,
+                bd,
+                bd,
+                bd * 0.5,
+                pulse,
+                rgba(255, 255, 255, 1.0),
+                scale,
+                alpha,
+            );
+            let ic_col = lerp_color(pal.ink, badge_on_fg, anim_c);
+            self.draw_android_icon(
+                pixmap,
+                *icon,
+                x0 + 23.0,
+                ry + 17.0,
+                20.0,
+                with_alpha(ic_col, alpha),
+                pulse,
+                scale,
+                alpha,
+            );
+            let sub_disp: String = if sub.chars().count() > 16 {
+                let s: String = sub.chars().take(15).collect();
+                format!("{s}…")
+            } else {
+                sub.clone()
+            };
+            self.draw_text(
+                pixmap,
+                title,
+                x0 + 62.0,
+                ry + 11.0,
+                13.5,
+                true,
+                with_alpha(pal.ink, alpha),
+                scale,
+            );
+            self.draw_text(
+                pixmap,
+                &sub_disp,
+                x0 + 62.0,
+                ry + 28.0,
+                11.0,
+                false,
+                with_alpha(
+                    if *is_on { pal.ink } else { pal.dim },
+                    alpha * if *is_on { 0.85 } else { 0.78 },
+                ),
+                scale,
+            );
+            self.hits.push(HitTarget {
+                rect: RectF {
+                    x: x0 + 8.0,
+                    y: ry + 2.0,
+                    w: 48.0,
+                    h: 50.0,
+                },
+                id: *badge_id,
+            });
+            self.hits.push(HitTarget {
+                rect: RectF {
+                    x: x0 + 56.0,
+                    y: ry + 2.0,
+                    w: half_w - 64.0,
+                    h: 50.0,
+                },
+                id: *row_id,
+            });
         }
+
+        // --- 2. RIGHT COLUMN: MEDIA ("Not Playing"), 2 MINI GLASS TILES, QUIET MODE PILL ---
+        let media_h = 84.0_f32;
+        draw_bento_card(self, pixmap, x1, y, half_w, media_h, 22.0, false);
         draw_icon(
             pixmap,
-            Icon::Brightness,
-            x0 * scale,
-            (y + 5.0) * scale,
-            21.0 * scale,
-            with_alpha(pal.ink, 0.92 * alpha),
+            Icon::Volume,
+            (x1 + 14.0) * scale,
+            (y + 13.0) * scale,
+            16.0 * scale,
+            with_alpha(pal.dim, alpha * 0.9),
         );
         self.draw_text(
             pixmap,
-            "Brightness",
-            x0 + 30.0,
-            y + 8.0,
+            "Not Playing",
+            x1 + 14.0,
+            y + 34.0,
             13.5,
-            false,
+            true,
+            with_alpha(pal.ink, alpha),
+            scale,
+        );
+        let media_btns: [(Icon, HoverId, f32); 3] = [
+            (Icon::MediaPrev, HoverId::MediaPrev, x1 + 42.0),
+            (Icon::MediaPlayPause, HoverId::MediaPlayPause, x1 + 92.0),
+            (Icon::MediaNext, HoverId::MediaNext, x1 + 142.0),
+        ];
+        for (ic, id, bx) in media_btns {
+            let hov = state.hovered == id;
+            let brect = RectF {
+                x: bx - 14.0,
+                y: y + 52.0,
+                w: 36.0,
+                h: 26.0,
+            };
+            if hov {
+                self.fill_round_rect(
+                    pixmap,
+                    brect.x,
+                    brect.y,
+                    brect.w,
+                    brect.h,
+                    10.0,
+                    with_alpha(pal.hover_bg, alpha),
+                    scale,
+                );
+            }
+            draw_icon(
+                pixmap,
+                ic,
+                (bx - 4.0) * scale,
+                (y + 56.0) * scale,
+                17.0 * scale,
+                with_alpha(if hov { pal.ink } else { pal.dim }, alpha),
+            );
+            self.hits.push(HitTarget { rect: brect, id });
+        }
+
+        // Middle 2 mini glass tiles (Project + Devices)
+        let tile_y = y + media_h + 10.0;
+        let tile_w = (half_w - 10.0) * 0.5;
+        let tile_h = 48.0_f32;
+        for (i, (ic, id)) in [
+            (Icon::Project, HoverId::ProjectBtn),
+            (Icon::Gamepad, HoverId::DevicesRow),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let tx = x1 + i as f32 * (tile_w + 10.0);
+            let hov = state.hovered == *id;
+            draw_bento_card(self, pixmap, tx, tile_y, tile_w, tile_h, 18.0, hov);
+            draw_icon(
+                pixmap,
+                *ic,
+                (tx + (tile_w - 20.0) * 0.5) * scale,
+                (tile_y + (tile_h - 20.0) * 0.5) * scale,
+                20.0 * scale,
+                with_alpha(pal.ink, alpha),
+            );
+            self.hits.push(HitTarget {
+                rect: RectF {
+                    x: tx,
+                    y: tile_y,
+                    w: tile_w,
+                    h: tile_h,
+                },
+                id: *id,
+            });
+        }
+
+        // Quiet Mode / Do Not Disturb pill
+        let qm_y = tile_y + tile_h + 10.0;
+        let qm_h = 40.0_f32;
+        let qm_anim = state.anim_quick[0].current.clamp(0.0, 1.0);
+        let qm_pulse = &state.pulse_quick[0];
+        let qm_hov = state.hovered == HoverId::Quick(0);
+        let qm_pop = Self::android_pop_scale(qm_pulse, now);
+        let qw = half_w * qm_pop;
+        let qh = qm_h * qm_pop;
+        let qx = x1 - (qw - half_w) * 0.5;
+        let qy = qm_y - (qh - qm_h) * 0.5;
+        draw_bento_card(self, pixmap, qx, qy, qw, qh, qh * 0.5, qm_hov);
+        self.draw_android_tile_ripple(
+            pixmap,
+            qx,
+            qy,
+            qw,
+            qh,
+            qh * 0.5,
+            qm_pulse,
+            rgba(255, 255, 255, 1.0),
+            scale,
+            alpha,
+        );
+        let moon_bg = lerp_color(badge_off_bg, badge_on_bg, qm_anim);
+        self.fill_round_rect(
+            pixmap,
+            qx + 7.0,
+            qy + (qh - 26.0) * 0.5,
+            26.0,
+            26.0,
+            13.0,
+            with_alpha(moon_bg, alpha),
+            scale,
+        );
+        self.draw_android_icon(
+            pixmap,
+            Icon::DoNotDisturb,
+            qx + 12.0,
+            qy + (qh - 16.0) * 0.5,
+            16.0,
+            with_alpha(lerp_color(pal.ink, badge_on_fg, qm_anim), alpha),
+            qm_pulse,
+            scale,
+            alpha,
+        );
+        self.draw_text(
+            pixmap,
+            if state.dnd { "Quiet: On" } else { "Quiet Mode" },
+            qx + 42.0,
+            qy + (qh - 13.0) * 0.5,
+            13.0,
+            true,
             with_alpha(pal.ink, alpha),
             scale,
         );
         self.hits.push(HitTarget {
             rect: RectF {
-                x: x0 - 4.0,
-                y: y - 4.0,
-                w: 120.0,
-                h: 40.0,
+                x: x1,
+                y: qm_y,
+                w: half_w,
+                h: qm_h,
             },
-            id: HoverId::BrightnessRow,
+            id: HoverId::Quick(0),
         });
 
-        let meter_x = x0 + 132.0;
-        let meter_w = inner_w - 132.0 - 46.0;
-        self.brightness_slider_rect = RectF {
-            x: meter_x,
-            y: y + 1.0,
-            w: meter_w,
-            h: 30.0,
-        };
-        self.draw_meter(
+        // --- 3. HERO DARK MODE CIRCLE + QUICK FUNCTION PILLS ---
+        let row2_y = y + conn_h + 14.0;
+        let hero_d = 52.0_f32;
+        let dm_anim = state.anim_quick[1].current.clamp(0.0, 1.0);
+        let dm_pulse = &state.pulse_quick[1];
+        let dm_pop = Self::android_pop_scale(dm_pulse, now);
+        let hd = hero_d * dm_pop;
+        let hcx = x0 + 6.0 + hero_d * 0.5;
+        let hcy = row2_y + hero_d * 0.5;
+        // Soft outer luminous halo matching the glowing circle in the reference photo
+        self.fill_round_rect(
             pixmap,
-            meter_x,
-            y + 1.0,
-            meter_w,
-            30.0,
-            METER_TICKS,
-            state.brightness / 100.0,
-            false,
-            state.anim_meter_b_hover.current,
-            14.0,
-            pal,
+            hcx - hd * 0.5 - 3.0,
+            hcy - hd * 0.5 - 3.0,
+            hd + 6.0,
+            hd + 6.0,
+            (hd + 6.0) * 0.5,
+            rgba(220, 245, 255, (0.14 + 0.14 * dm_anim) * alpha),
+            scale,
+        );
+        let dm_bg = lerp_color(badge_off_bg, rgba(240, 250, 255, 0.96), dm_anim);
+        self.fill_round_rect(
+            pixmap,
+            hcx - hd * 0.5,
+            hcy - hd * 0.5,
+            hd,
+            hd,
+            hd * 0.5,
+            with_alpha(dm_bg, alpha),
+            scale,
+        );
+        self.draw_android_tile_ripple(
+            pixmap,
+            hcx - hd * 0.5,
+            hcy - hd * 0.5,
+            hd,
+            hd,
+            hd * 0.5,
+            dm_pulse,
+            rgba(255, 255, 255, 1.0),
             scale,
             alpha,
         );
+        self.draw_android_icon(
+            pixmap,
+            Icon::DarkMode,
+            hcx - 12.0,
+            hcy - 12.0,
+            24.0,
+            with_alpha(lerp_color(pal.ink, rgba(24, 92, 168, 1.0), dm_anim), alpha),
+            dm_pulse,
+            scale,
+            alpha,
+        );
+        self.hits.push(HitTarget {
+            rect: RectF {
+                x: x0 + 2.0,
+                y: row2_y - 2.0,
+                w: hero_d + 8.0,
+                h: hero_d + 4.0,
+            },
+            id: HoverId::Quick(1),
+        });
+
+        // Remaining quick-function circular glass pills beside Dark Mode (every option preserved!)
+        let quick_pills: [(Icon, HoverId, Option<usize>); 5] = [
+            (Icon::KeepAwake, HoverId::Quick(2), Some(2)),
+            (Icon::Airplane, HoverId::Quick(3), Some(3)),
+            (Icon::NightLight, HoverId::Quick(5), Some(5)),
+            (Icon::Captions, HoverId::Quick(6), Some(6)),
+            (Icon::Accessibility, HoverId::AccessibilityBtn, None),
+        ];
+        let qp_start = x0 + hero_d + 22.0;
+        let qp_step = (inner_w - (hero_d + 22.0)) / quick_pills.len() as f32;
+        let qp_d = 42.0_f32;
+        for (i, (ic, id, q_idx)) in quick_pills.iter().enumerate() {
+            let cx = qp_start + i as f32 * qp_step + qp_step * 0.5;
+            let cy = row2_y + hero_d * 0.5;
+            let hov = state.hovered == *id;
+            let anim_c = q_idx
+                .map(|idx| state.anim_quick[idx].current.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+            let pulse = q_idx.map(|idx| &state.pulse_quick[idx]);
+            let pop = pulse
+                .map(|p| Self::android_pop_scale(p, now))
+                .unwrap_or(1.0);
+            let d = qp_d * pop;
+            let bg = lerp_color(
+                if hov { pal.hover_bg } else { card_fill },
+                badge_on_bg,
+                anim_c,
+            );
+            self.fill_round_rect(
+                pixmap,
+                cx - d * 0.5,
+                cy - d * 0.5,
+                d,
+                d,
+                d * 0.5,
+                with_alpha(bg, alpha),
+                scale,
+            );
+            self.stroke_round_rect(
+                pixmap,
+                cx - d * 0.5,
+                cy - d * 0.5,
+                d,
+                d,
+                d * 0.5,
+                1.0,
+                with_alpha(card_rim, alpha),
+                scale,
+            );
+            if let Some(p) = pulse {
+                self.draw_android_tile_ripple(
+                    pixmap,
+                    cx - d * 0.5,
+                    cy - d * 0.5,
+                    d,
+                    d,
+                    d * 0.5,
+                    p,
+                    rgba(255, 255, 255, 1.0),
+                    scale,
+                    alpha,
+                );
+                self.draw_android_icon(
+                    pixmap,
+                    *ic,
+                    cx - 10.0,
+                    cy - 10.0,
+                    20.0,
+                    with_alpha(lerp_color(pal.ink, badge_on_fg, anim_c), alpha),
+                    p,
+                    scale,
+                    alpha,
+                );
+            } else {
+                draw_icon(
+                    pixmap,
+                    *ic,
+                    (cx - 10.0) * scale,
+                    (cy - 10.0) * scale,
+                    20.0 * scale,
+                    with_alpha(pal.ink, alpha),
+                );
+            }
+            self.hits.push(HitTarget {
+                rect: RectF {
+                    x: cx - d * 0.5,
+                    y: cy - d * 0.5,
+                    w: d,
+                    h: d,
+                },
+                id: *id,
+            });
+        }
+
+        // --- 4. DISPLAY (BRIGHTNESS) THIN WHITE LIQUID GLASS SLIDER CARD ---
+        let slider_card_h = 72.0_f32;
+        let disp_y = row2_y + hero_d + 14.0;
+        draw_bento_card(
+            self,
+            pixmap,
+            x0,
+            disp_y,
+            inner_w,
+            slider_card_h,
+            22.0,
+            false,
+        );
+        self.draw_text(
+            pixmap,
+            "Display",
+            x0 + 16.0,
+            disp_y + 12.0,
+            13.5,
+            true,
+            with_alpha(pal.ink, alpha),
+            scale,
+        );
+        self.draw_text_right(
+            pixmap,
+            &format!("{}%", state.brightness.round() as u32),
+            x0 + inner_w - 16.0,
+            disp_y + 13.0,
+            12.0,
+            false,
+            with_alpha(pal.dim, alpha),
+            scale,
+        );
+        draw_icon(
+            pixmap,
+            Icon::Brightness,
+            (x0 + 15.0) * scale,
+            (disp_y + 39.0) * scale,
+            16.0 * scale,
+            with_alpha(pal.dim, alpha),
+        );
+        draw_icon(
+            pixmap,
+            Icon::Brightness,
+            (x0 + inner_w - 35.0) * scale,
+            (disp_y + 37.0) * scale,
+            20.0 * scale,
+            with_alpha(pal.ink, alpha),
+        );
+        let track_x = x0 + 40.0;
+        let track_w = inner_w - 84.0;
+        let b_hover = state.anim_meter_b_hover.current.clamp(0.0, 1.0);
+        let b_th = lerp(6.0, 9.0, b_hover);
+        let b_ty = disp_y + 47.0 - b_th * 0.5;
+        let b_frac = (state.anim_brightness.current / 100.0).clamp(0.0, 1.0);
+        self.fill_round_rect(
+            pixmap,
+            track_x,
+            b_ty,
+            track_w,
+            b_th,
+            b_th * 0.5,
+            with_alpha(rgba(255, 255, 255, 0.22), alpha),
+            scale,
+        );
+        self.fill_round_rect(
+            pixmap,
+            track_x,
+            b_ty,
+            (track_w * b_frac).max(b_th),
+            b_th,
+            b_th * 0.5,
+            with_alpha(rgba(255, 255, 255, 0.96), alpha),
+            scale,
+        );
+        self.brightness_slider_rect = RectF {
+            x: track_x - 4.0,
+            y: disp_y + 32.0,
+            w: track_w + 8.0,
+            h: 32.0,
+        };
         self.hits.push(HitTarget {
             rect: self.brightness_slider_rect,
             id: HoverId::BrightnessSlider,
         });
-        let b_lbl = format!("{}%", state.brightness.round() as u32);
-        self.draw_text_right(
-            pixmap,
-            &b_lbl,
-            x0 + inner_w,
-            y + 9.0,
-            12.5,
-            false,
-            with_alpha(pal.dim, alpha),
-            scale,
-        );
-
-        y += 46.0;
-
-        // Sound
-        let s_mute_hover = state.hovered == HoverId::VolumeMute;
-        let mute_rect = RectF {
-            x: x0 - 4.0,
-            y,
-            w: 28.0,
-            h: 32.0,
-        };
-        if s_mute_hover {
-            self.fill_round_rect(
-                pixmap,
-                mute_rect.x,
-                mute_rect.y,
-                mute_rect.w,
-                mute_rect.h,
-                7.0,
-                with_alpha(pal.hover_bg, alpha),
-                scale,
-            );
-        }
-        let vol_icon = if state.muted || state.volume <= 0.0 {
-            Icon::VolumeMuted
-        } else {
-            Icon::Volume
-        };
-        self.draw_android_icon(
-            pixmap,
-            vol_icon,
-            x0,
-            y + 5.0,
-            21.0,
-            with_alpha(
-                lerp_color(
-                    with_alpha(pal.ink, 0.92),
-                    rgba(248, 113, 113, 1.0),
-                    state.anim_mute.current,
-                ),
-                alpha,
-            ),
-            &state.pulse_mute,
-            scale,
-            alpha,
-        );
         self.hits.push(HitTarget {
-            rect: mute_rect,
-            id: HoverId::VolumeMute,
+            rect: RectF {
+                x: x0 + 12.0,
+                y: disp_y + 6.0,
+                w: 84.0,
+                h: 24.0,
+            },
+            id: HoverId::BrightnessRow,
         });
 
-        let s_row_hover = state.hovered == HoverId::SoundRow;
-        let s_row_rect = RectF {
-            x: x0 + 26.0,
-            y: y - 4.0,
-            w: 96.0,
-            h: 42.0,
-        };
-        if s_row_hover {
-            self.fill_round_rect(
-                pixmap,
-                s_row_rect.x,
-                s_row_rect.y,
-                s_row_rect.w,
-                s_row_rect.h,
-                7.0,
-                with_alpha(pal.hover_bg, alpha),
-                scale,
-            );
-        }
+        // --- 5. SOUND (VOLUME) THIN WHITE LIQUID GLASS SLIDER CARD ---
+        let snd_y = disp_y + slider_card_h + 12.0;
+        draw_bento_card(self, pixmap, x0, snd_y, inner_w, slider_card_h, 22.0, false);
         self.draw_text(
             pixmap,
             "Sound",
-            x0 + 30.0,
-            y + 1.0,
+            x0 + 16.0,
+            snd_y + 12.0,
             13.5,
-            false,
+            true,
             with_alpha(pal.ink, alpha),
             scale,
         );
-        self.draw_text(
-            pixmap,
-            if state.muted { "Muted" } else { "Speakers" },
-            x0 + 30.0,
-            y + 18.0,
-            11.5,
-            false,
-            with_alpha(pal.dim, alpha),
-            scale,
-        );
-        self.hits.push(HitTarget {
-            rect: s_row_rect,
-            id: HoverId::SoundRow,
-        });
-
-        self.volume_slider_rect = RectF {
-            x: meter_x,
-            y: y + 2.0,
-            w: meter_w,
-            h: 30.0,
-        };
-        self.draw_meter(
-            pixmap,
-            meter_x,
-            y + 2.0,
-            meter_w,
-            30.0,
-            METER_TICKS,
-            state.volume / 100.0,
-            state.muted,
-            state.anim_meter_v_hover.current,
-            14.0,
-            pal,
-            scale,
-            alpha,
-        );
-        self.hits.push(HitTarget {
-            rect: self.volume_slider_rect,
-            id: HoverId::VolumeSlider,
-        });
         let v_lbl = if state.muted {
             "Muted".to_string()
         } else {
@@ -943,468 +1311,136 @@ impl Renderer {
         self.draw_text_right(
             pixmap,
             &v_lbl,
-            x0 + inner_w,
-            y + 10.0,
-            12.5,
+            x0 + inner_w - 16.0,
+            snd_y + 13.0,
+            12.0,
             false,
             with_alpha(pal.dim, alpha),
             scale,
         );
-
-        y += 54.0;
-        self.draw_divider(pixmap, x0, y, inner_w, pal, scale, alpha);
-        y += 14.0;
-
-        // --- 3. QUICK SWITCHES (2-column grid of 7) ---
-        let quick_items: [(Icon, &str, usize); 7] = [
-            (Icon::DoNotDisturb, "Do Not Disturb", 0),
-            (Icon::DarkMode, "Dark Mode", 1),
-            (Icon::KeepAwake, "Keep Awake", 2),
-            (Icon::Airplane, "Airplane Mode", 3),
-            (Icon::Hotspot, "Hotspot", 4),
-            (Icon::NightLight, "Night Light", 5),
-            (Icon::Captions, "Live Captions", 6),
-        ];
-
-        for (slot, (icon, label, idx)) in quick_items.iter().enumerate() {
-            let col = slot % 2;
-            let row = slot / 2;
-            let rx = if col == 0 { x0 } else { x1 };
-            let ry = y + (row as f32) * 39.0;
-            let on = state.quick_state(*idx);
-            let anim = state
-                .anim_quick
-                .get(*idx)
-                .map(|a| a.current)
-                .unwrap_or(if on { 1.0 } else { 0.0 });
-            let hovered = state.hovered == HoverId::Quick(*idx);
-            let rect = RectF {
-                x: rx - 4.0,
-                y: ry,
-                w: col_w + 8.0,
-                h: 35.0,
-            };
-            let pulse = &state.pulse_quick[(*idx).min(7)];
-            let anim_clamped = anim.clamp(0.0, 1.0);
-            let pop = Self::android_pop_scale(pulse, self.frame_now);
-            let dw = rect.w * pop;
-            let dh = rect.h * pop;
-            let dx = rect.x - (dw - rect.w) * 0.5;
-            let dy = rect.y - (dh - rect.h) * 0.5;
-            // Android Material You shape morph: rounded rect (8.5px) OFF -> full pill (17.5px) ON
-            let morph_r = lerp(8.5, dh * 0.5, anim_clamped);
-            if anim_clamped > 0.01 || hovered || pulse.is_active(self.frame_now) {
-                let base_bg = if hovered {
-                    pal.hover_bg
-                } else {
-                    rgba(0, 0, 0, 0.0)
-                };
-                let bg = lerp_color(base_bg, pal.card_active_bg, anim_clamped);
-                self.fill_round_rect(
-                    pixmap,
-                    dx,
-                    dy,
-                    dw,
-                    dh,
-                    morph_r,
-                    with_alpha(bg, alpha),
-                    scale,
-                );
-                self.draw_android_tile_ripple(
-                    pixmap, dx, dy, dw, dh, morph_r, pulse, pal.active, scale, alpha,
-                );
-                if anim_clamped > 0.05 {
-                    self.stroke_round_rect(
-                        pixmap,
-                        dx + 0.5,
-                        dy + 0.5,
-                        dw - 1.0,
-                        dh - 1.0,
-                        morph_r,
-                        1.0,
-                        with_alpha(pal.active, 0.34 * anim_clamped * alpha),
-                        scale,
-                    );
-                }
-            }
-            let ic_color = with_alpha(
-                lerp_color(with_alpha(pal.ink, 0.90), pal.active, anim_clamped),
-                alpha,
-            );
-            self.draw_android_icon(
-                pixmap,
-                *icon,
-                rx + 3.0 * anim_clamped,
-                ry + 7.5,
-                20.0,
-                ic_color,
-                pulse,
-                scale,
-                alpha,
-            );
-            self.draw_text(
-                pixmap,
-                label,
-                rx + 30.0 + 2.0 * anim_clamped,
-                ry + 10.5,
-                13.0,
-                on,
-                with_alpha(pal.ink, alpha),
-                scale,
-            );
-            let state_text = if on { "On" } else { "Off" };
-            let state_color = with_alpha(lerp_color(pal.dim, pal.active, anim_clamped), alpha);
-            self.draw_text_right(
-                pixmap,
-                state_text,
-                rx + col_w - 3.0 * anim_clamped,
-                ry + 11.0,
-                12.0,
-                on,
-                state_color,
-                scale,
-            );
-            self.hits.push(HitTarget {
-                rect,
-                id: HoverId::Quick(*idx),
-            });
-        }
-
-        // 8th slot right beside Live Captions: Accessibility (opens Windows Accessibility)
-        {
-            let rx = x1;
-            let ry = y + 3.0 * 39.0;
-            let hovered = state.hovered == HoverId::AccessibilityBtn;
-            let rect = RectF {
-                x: rx - 4.0,
-                y: ry,
-                w: col_w + 8.0,
-                h: 35.0,
-            };
-            if hovered {
-                self.fill_round_rect(
-                    pixmap,
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    7.0,
-                    with_alpha(pal.hover_bg, alpha),
-                    scale,
-                );
-            }
-            draw_icon(
-                pixmap,
-                Icon::Accessibility,
-                rx * scale,
-                (ry + 7.5) * scale,
-                20.0 * scale,
-                with_alpha(pal.ink, 0.90 * alpha),
-            );
-            self.draw_text(
-                pixmap,
-                "Accessibility",
-                rx + 30.0,
-                ry + 10.5,
-                13.0,
-                false,
-                with_alpha(pal.ink, alpha),
-                scale,
-            );
-            draw_icon(
-                pixmap,
-                Icon::ChevronRight,
-                (rx + col_w - 14.0) * scale,
-                (ry + 9.5) * scale,
-                16.0 * scale,
-                with_alpha(pal.dim, alpha),
-            );
-            self.hits.push(HitTarget {
-                rect,
-                id: HoverId::AccessibilityBtn,
-            });
-        }
-
-        y += 4.0 * 39.0 + 10.0;
-        self.draw_divider(pixmap, x0, y, inner_w, pal, scale, alpha);
-        y += 14.0;
-
-        // --- 4. TELEMETRY READINGS (Battery + 2x10 Dot Matrices) ---
-        let read_w = (inner_w - 18.0) * 0.25;
-        let open_s = now.duration_since(state.open_at).as_secs_f32();
-        let bat_fill_t = ease_horizon((open_s / 0.75).clamp(0.0, 1.0));
-
-        // 4a. Battery cell
-        let bat_rect = RectF {
-            x: x0 - 4.0,
-            y: y - 4.0,
-            w: read_w + 4.0,
-            h: 66.0,
-        };
-        if state.hovered == HoverId::ReadingBattery {
-            self.fill_round_rect(
-                pixmap,
-                bat_rect.x,
-                bat_rect.y,
-                bat_rect.w,
-                bat_rect.h,
-                10.0,
-                with_alpha(pal.hover_bg, alpha),
-                scale,
-            );
-        }
-        let bat_pct = state.sys.telemetry.battery_pct;
-        let bat_level = (bat_pct as f32 / 100.0) * bat_fill_t;
-        draw_battery_cell(
-            pixmap,
-            (x0 + 14.0) * scale,
-            (y + 4.0) * scale,
-            19.0 * scale,
-            30.0 * scale,
-            bat_level,
-            with_alpha(pal.ink, 0.85 * alpha),
-            with_alpha(pal.healthy_fill_top, alpha),
-            with_alpha(pal.healthy_fill_bot, alpha),
-            4.0 * scale,
-        );
-        self.draw_text(
-            pixmap,
-            &format!("{}%", bat_pct),
-            x0 + 40.0,
-            y + 11.0,
-            13.0,
-            true,
-            with_alpha(pal.ink, alpha),
-            scale,
-        );
-        let bat_status = if state.sys.telemetry.battery_charging {
-            "Charging"
+        let vol_ic = if state.muted || state.volume <= 0.0 {
+            Icon::VolumeMuted
         } else {
-            "On battery"
+            Icon::Volume
         };
-        self.draw_text_center(
+        self.draw_android_icon(
             pixmap,
-            bat_status,
-            x0 + read_w * 0.5,
-            y + 43.0,
-            11.0,
-            false,
-            with_alpha(pal.dim, alpha),
-            scale,
-        );
-        self.hits.push(HitTarget {
-            rect: bat_rect,
-            id: HoverId::ReadingBattery,
-        });
-
-        // 4b. Processor
-        let cx1 = x0 + read_w + 6.0;
-        let cpu_pct = state.sys.telemetry.cpu_pct;
-        let cpu_lit = ((cpu_pct as f32 / 100.0) * 20.0).round() as usize;
-        self.draw_matrix_reading(
-            pixmap,
-            cx1,
-            y,
-            read_w,
-            &format!("{}%", cpu_pct),
-            "Processor",
-            cpu_lit,
-            pal.cpu,
-            state.hovered == HoverId::ReadingCpu,
-            HoverId::ReadingCpu,
-            open_s,
-            pal,
+            vol_ic,
+            x0 + 15.0,
+            snd_y + 39.0,
+            16.0,
+            with_alpha(
+                lerp_color(pal.dim, rgba(248, 113, 113, 1.0), state.anim_mute.current),
+                alpha,
+            ),
+            &state.pulse_mute,
             scale,
             alpha,
         );
-
-        // 4c. Memory
-        let cx2 = x0 + (read_w + 6.0) * 2.0;
-        let mem_gb = state.sys.telemetry.mem_used_gb;
-        let mem_lit = ((state.sys.telemetry.mem_pct as f32 / 100.0) * 20.0).round() as usize;
-        self.draw_matrix_reading(
-            pixmap,
-            cx2,
-            y,
-            read_w,
-            &format!("{:.1} GB", mem_gb),
-            "Memory",
-            mem_lit,
-            pal.mem,
-            state.hovered == HoverId::ReadingMem,
-            HoverId::ReadingMem,
-            open_s,
-            pal,
-            scale,
-            alpha,
-        );
-
-        // 4d. Graphics
-        let cx3 = x0 + (read_w + 6.0) * 3.0;
-        let gpu_pct = state.sys.telemetry.gpu_pct;
-        let gpu_lit = ((gpu_pct as f32 / 100.0) * 20.0).round() as usize;
-        self.draw_matrix_reading(
-            pixmap,
-            cx3,
-            y,
-            read_w,
-            &format!("{}%", gpu_pct),
-            "Graphics",
-            gpu_lit,
-            pal.gpu,
-            state.hovered == HoverId::ReadingGpu,
-            HoverId::ReadingGpu,
-            open_s,
-            pal,
-            scale,
-            alpha,
-        );
-
-        y += 72.0;
-
-        // --- 5. FOOTER: Devices + Project + Media Controls (Prev / Play-Pause / Next) ---
-        let dev_rect = RectF {
-            x: x0 - 4.0,
-            y,
-            w: 122.0,
-            h: 40.0,
-        };
-        if state.hovered == HoverId::DevicesRow {
-            self.fill_round_rect(
-                pixmap,
-                dev_rect.x,
-                dev_rect.y,
-                dev_rect.w,
-                dev_rect.h,
-                9.0,
-                with_alpha(pal.hover_bg, alpha),
-                scale,
-            );
-        }
         draw_icon(
             pixmap,
-            Icon::Gamepad,
-            x0 * scale,
-            (y + 9.0) * scale,
-            22.0 * scale,
-            with_alpha(pal.ink, 0.90 * alpha),
-        );
-        self.draw_text(
-            pixmap,
-            "Devices",
-            x0 + 32.0,
-            y + 12.0,
-            13.5,
-            false,
-            with_alpha(pal.ink, alpha),
-            scale,
-        );
-        draw_icon(
-            pixmap,
-            Icon::ChevronRight,
-            (x0 + 96.0) * scale,
-            (y + 11.0) * scale,
-            16.0 * scale,
-            with_alpha(pal.dim, alpha),
-        );
-        self.hits.push(HitTarget {
-            rect: dev_rect,
-            id: HoverId::DevicesRow,
-        });
-
-        let proj_rect = RectF {
-            x: x0 + 128.0,
-            y,
-            w: 112.0,
-            h: 40.0,
-        };
-        if state.hovered == HoverId::ProjectBtn {
-            self.fill_round_rect(
-                pixmap,
-                proj_rect.x,
-                proj_rect.y,
-                proj_rect.w,
-                proj_rect.h,
-                9.0,
-                with_alpha(pal.hover_bg, alpha),
-                scale,
-            );
-        }
-        draw_icon(
-            pixmap,
-            Icon::Project,
-            (x0 + 136.0) * scale,
-            (y + 10.0) * scale,
+            Icon::Volume,
+            (x0 + inner_w - 35.0) * scale,
+            (snd_y + 37.0) * scale,
             20.0 * scale,
-            with_alpha(pal.ink, 0.90 * alpha),
-        );
-        self.draw_text(
-            pixmap,
-            "Project",
-            x0 + 164.0,
-            y + 12.0,
-            13.5,
-            false,
             with_alpha(pal.ink, alpha),
-            scale,
         );
-        self.hits.push(HitTarget {
-            rect: proj_rect,
-            id: HoverId::ProjectBtn,
-        });
-
-        // Compact real Media transport buttons (Prev / Play-Pause / Next)
-        let media_x = x0 + inner_w - 114.0;
+        let v_hover = state.anim_meter_v_hover.current.clamp(0.0, 1.0);
+        let v_th = lerp(6.0, 9.0, v_hover);
+        let v_ty = snd_y + 47.0 - v_th * 0.5;
+        let v_frac = if state.muted {
+            0.0
+        } else {
+            (state.anim_volume.current / 100.0).clamp(0.0, 1.0)
+        };
         self.fill_round_rect(
             pixmap,
-            media_x - 4.0,
-            y + 4.0,
-            118.0,
-            32.0,
-            10.0,
-            with_alpha(pal.card_bg, alpha),
+            track_x,
+            v_ty,
+            track_w,
+            v_th,
+            v_th * 0.5,
+            with_alpha(rgba(255, 255, 255, 0.22), alpha),
             scale,
         );
-        for (i, (icon, id)) in [
-            (Icon::MediaPrev, HoverId::MediaPrev),
-            (Icon::MediaPlayPause, HoverId::MediaPlayPause),
-            (Icon::MediaNext, HoverId::MediaNext),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let bx = media_x + i as f32 * 38.0;
-            let brect = RectF {
-                x: bx,
-                y: y + 4.0,
-                w: 34.0,
-                h: 32.0,
-            };
-            if state.hovered == *id {
-                self.fill_round_rect(
-                    pixmap,
-                    brect.x,
-                    brect.y,
-                    brect.w,
-                    brect.h,
-                    8.0,
-                    with_alpha(pal.hover_bg, alpha),
-                    scale,
-                );
-            }
-            draw_icon(
+        if v_frac > 0.01 {
+            self.fill_round_rect(
                 pixmap,
-                *icon,
-                (bx + 8.0) * scale,
-                (y + 11.0) * scale,
-                18.0 * scale,
-                with_alpha(pal.ink, 0.92 * alpha),
+                track_x,
+                v_ty,
+                (track_w * v_frac).max(v_th),
+                v_th,
+                v_th * 0.5,
+                with_alpha(rgba(255, 255, 255, 0.96), alpha),
+                scale,
             );
-            self.hits.push(HitTarget {
-                rect: brect,
-                id: *id,
-            });
         }
+        self.volume_slider_rect = RectF {
+            x: track_x - 4.0,
+            y: snd_y + 32.0,
+            w: track_w + 8.0,
+            h: 32.0,
+        };
+        self.hits.push(HitTarget {
+            rect: self.volume_slider_rect,
+            id: HoverId::VolumeSlider,
+        });
+        self.hits.push(HitTarget {
+            rect: RectF {
+                x: x0 + 6.0,
+                y: snd_y + 32.0,
+                w: 30.0,
+                h: 30.0,
+            },
+            id: HoverId::VolumeMute,
+        });
+        self.hits.push(HitTarget {
+            rect: RectF {
+                x: x0 + 12.0,
+                y: snd_y + 6.0,
+                w: 84.0,
+                h: 24.0,
+            },
+            id: HoverId::SoundRow,
+        });
+
+        // --- 6. SUBTLE TELEMETRY CAPSULE (CPU / RAM / GPU / BAT) ---
+        let tel_y = snd_y + slider_card_h + 12.0;
+        let tel_h = 34.0_f32;
+        draw_bento_card(
+            self,
+            pixmap,
+            x0,
+            tel_y,
+            inner_w,
+            tel_h,
+            17.0,
+            state.hovered == HoverId::ReadingCpu,
+        );
+        let t = &state.sys.telemetry;
+        let tel_txt = format!(
+            "CPU {}%   ·   RAM {:.1}G   ·   GPU {}%   ·   BAT {}%",
+            t.cpu_pct, t.mem_used_gb, t.gpu_pct, t.battery_pct
+        );
+        self.draw_text_center(
+            pixmap,
+            &tel_txt,
+            x0 + inner_w * 0.5,
+            tel_y + 10.5,
+            11.5,
+            true,
+            with_alpha(pal.dim, alpha),
+            scale,
+        );
+        self.hits.push(HitTarget {
+            rect: RectF {
+                x: x0,
+                y: tel_y,
+                w: inner_w,
+                h: tel_h,
+            },
+            id: HoverId::ReadingCpu,
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
