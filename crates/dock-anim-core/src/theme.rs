@@ -158,38 +158,38 @@ impl FromStr for VisibilityMode {
 
 /// OriginOS 7 curved-glass optical meniscus gradient stops (top to bottom).
 pub const LENS_COATING_LIGHT: [(f32, Rgba); 6] = [
-    (0.0, (255, 255, 255, 86)),
-    (0.14, (238, 250, 255, 22)),
+    (0.0, (255, 255, 255, 18)),
+    (0.14, (238, 250, 255, 6)),
     (0.44, (255, 255, 255, 0)),
-    (0.76, (18, 42, 62, 12)),
-    (0.92, (230, 248, 255, 22)),
-    (1.0, (255, 255, 255, 68)),
+    (0.76, (18, 42, 62, 6)),
+    (0.92, (230, 248, 255, 6)),
+    (1.0, (255, 255, 255, 14)),
 ];
 
 pub const LENS_COATING_DARK: [(f32, Rgba); 6] = [
-    (0.0, (218, 242, 255, 64)),
-    (0.16, (185, 224, 248, 14)),
+    (0.0, (218, 242, 255, 16)),
+    (0.16, (185, 224, 248, 5)),
     (0.46, (220, 240, 255, 0)),
-    (0.76, (4, 12, 24, 30)),
-    (0.92, (165, 220, 245, 16)),
-    (1.0, (225, 246, 255, 48)),
+    (0.76, (4, 12, 24, 14)),
+    (0.92, (165, 220, 245, 5)),
+    (1.0, (225, 246, 255, 12)),
 ];
 
 /// Inner refractive bevel drawn 1px inside the outer specular rim for Liquid Glass.
 pub const LENS_BEVEL_LIGHT: [(f32, Rgba); 5] = [
-    (0.0, (255, 255, 255, 96)),
-    (0.28, (230, 248, 255, 14)),
+    (0.0, (255, 255, 255, 16)),
+    (0.28, (230, 248, 255, 4)),
     (0.55, (0, 0, 0, 0)),
-    (0.80, (16, 36, 56, 14)),
-    (1.0, (255, 255, 255, 72)),
+    (0.80, (16, 36, 56, 6)),
+    (1.0, (255, 255, 255, 12)),
 ];
 
 pub const LENS_BEVEL_DARK: [(f32, Rgba); 5] = [
-    (0.0, (210, 240, 255, 72)),
-    (0.28, (180, 225, 250, 10)),
+    (0.0, (210, 240, 255, 14)),
+    (0.28, (180, 225, 250, 4)),
     (0.55, (0, 0, 0, 0)),
-    (0.80, (0, 4, 12, 32)),
-    (1.0, (190, 230, 252, 48)),
+    (0.80, (0, 4, 12, 14)),
+    (1.0, (190, 230, 252, 10)),
 ];
 
 /// Resolved palette shared across the dock pills, tooltip, preview card, and Control Panel RS.
@@ -235,10 +235,10 @@ impl MuellePalette {
             (Material::Frosted, true) => (248, 250, 253, 206),
             (Material::Frosted, false) => (34, 38, 46, 206),
             (Material::Clear, _) => (255, 255, 255, 36),
-            // iOS Liquid Glass (Clear / Realistic): pure translucent crystal glass matching Control Panel
-            (Material::LiquidGlass, true) => (255, 255, 255, 30),
-            // iOS Liquid Glass (Frosted / Natural): airy clear frosted glass matching Control Panel
-            (Material::LiquidGlass, false) => (225, 238, 255, 36),
+            // iOS Liquid Glass (Clear / Realistic): ultra-translucent seamless glass
+            (Material::LiquidGlass, true) => (255, 255, 255, 18),
+            // iOS Liquid Glass (Frosted / Natural): ultra-translucent airy tint
+            (Material::LiquidGlass, false) => (225, 238, 255, 22),
         };
         let panel_tint = match (material, light) {
             (Material::Standard, true) => (246, 246, 248, 232),
@@ -246,16 +246,16 @@ impl MuellePalette {
             (Material::Frosted, true) => (246, 248, 252, 236),
             (Material::Frosted, false) => (36, 40, 48, 236),
             (Material::Clear, _) => (255, 255, 255, 62),
-            (Material::LiquidGlass, true) => (248, 252, 255, 52),
-            (Material::LiquidGlass, false) => (228, 238, 252, 58),
+            (Material::LiquidGlass, true) => (248, 252, 255, 36),
+            (Material::LiquidGlass, false) => (228, 238, 252, 40),
         };
         let (sheen, rim) = match (material, light) {
             (Material::Standard, _) => (38, [150, 40, 30, 105]),
             (Material::Frosted, true) => (46, [190, 60, 50, 135]),
             (Material::Frosted, false) => (30, [115, 35, 28, 90]),
             (Material::Clear, _) => (78, [255, 110, 62, 245]),
-            (Material::LiquidGlass, true) => (54, [238, 122, 68, 246]),
-            (Material::LiquidGlass, false) => (46, [230, 108, 62, 242]),
+            (Material::LiquidGlass, true) => (18, [46, 28, 22, 52]),
+            (Material::LiquidGlass, false) => (16, [42, 26, 20, 48]),
         };
         Self {
             material,

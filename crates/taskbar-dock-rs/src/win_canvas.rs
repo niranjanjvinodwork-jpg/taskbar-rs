@@ -1020,7 +1020,7 @@ mod tests {
         let center = c.pixels[36 * 160 + 80];
         let center_a = (center >> 24) & 0xFF;
         assert!(
-            center_a > 40 && center_a < 180,
+            center_a > 12 && center_a < 120,
             "glass center should be visibly translucent (got alpha {center_a})"
         );
         assert_eq!(
