@@ -781,33 +781,57 @@ fn config_path() -> Option<PathBuf> {
     }
 }
 
-fn load_config() -> (Skin, GlassTheme, Vec<usize>) {
+const CONFIG_UI_REV: &str = "2";
+
+fn parse_config_str(content: &str) -> (Skin, GlassTheme, Vec<usize>, bool) {
     let mut skin = Skin::Horizon;
     let mut theme = GlassTheme::OriginMist;
     let mut slots: Vec<usize> = vec![0, 1, 2, 3, 4, 5];
-    if let Some(path) = config_path() {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            for line in content.lines() {
-                if let Some(v) = line.strip_prefix("skin=") {
-                    let Ok(parsed) = v.parse();
-                    skin = parsed;
-                } else if let Some(v) = line.strip_prefix("theme=") {
-                    let Ok(parsed) = v.parse();
-                    theme = parsed;
-                } else if let Some(v) = line.strip_prefix("quick_slots=") {
-                    let parsed: Vec<usize> = v
-                        .split(',')
-                        .filter_map(|s| s.trim().parse::<usize>().ok())
-                        .filter(|&id| id <= 7)
-                        .collect();
-                    if !parsed.is_empty() {
-                        slots = parsed;
-                    }
-                }
+    let mut current_rev = false;
+    for line in content.lines() {
+        if let Some(v) = line.strip_prefix("skin=") {
+            let Ok(parsed) = v.trim().parse();
+            skin = parsed;
+        } else if let Some(v) = line.strip_prefix("theme=") {
+            let Ok(parsed) = v.trim().parse();
+            theme = parsed;
+        } else if let Some(v) = line.strip_prefix("quick_slots=") {
+            let parsed: Vec<usize> = v
+                .split(',')
+                .filter_map(|s| s.trim().parse::<usize>().ok())
+                .filter(|&id| id <= 7)
+                .collect();
+            if !parsed.is_empty() {
+                slots = parsed;
             }
+        } else if let Some(v) = line.strip_prefix("ui_rev=") {
+            current_rev = v.trim() == CONFIG_UI_REV;
         }
     }
-    (skin, theme, slots)
+    if !current_rev {
+        // One-time upgrade so users on legacy skin=deck immediately see the
+        // Liquid Glass bento layout while still being free to switch afterwards.
+        skin = Skin::Horizon;
+        theme = GlassTheme::OriginMist;
+    }
+    (skin, theme, slots, !current_rev)
+}
+
+fn load_config() -> (Skin, GlassTheme, Vec<usize>) {
+    if let Some(path) = config_path() {
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            let (skin, theme, slots, migrated) = parse_config_str(&content);
+            if migrated {
+                save_config(skin, theme, &slots);
+            }
+            return (skin, theme, slots);
+        }
+    }
+    (
+        Skin::Horizon,
+        GlassTheme::OriginMist,
+        vec![0, 1, 2, 3, 4, 5],
+    )
 }
 
 fn save_config(skin: Skin, theme: GlassTheme, quick_slots: &[usize]) {
@@ -821,11 +845,33 @@ fn save_config(skin: Skin, theme: GlassTheme, quick_slots: &[usize]) {
             .collect::<Vec<_>>()
             .join(",");
         let data = format!(
-            "skin={}\ntheme={}\nquick_slots={}\n",
+            "ui_rev={CONFIG_UI_REV}\nskin={}\ntheme={}\nquick_slots={}\n",
             skin.name(),
             theme.name(),
             slots_str
         );
         let _ = std::fs::write(path, data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_config_migrates_once_to_horizon_and_origin_mist() {
+        let old = "skin=deck\ntheme=rainpane\nquick_slots=2,0,1\n";
+        let (skin, theme, slots, migrated) = parse_config_str(old);
+        assert!(migrated);
+        assert_eq!(skin, Skin::Horizon);
+        assert_eq!(theme, GlassTheme::OriginMist);
+        assert_eq!(slots, vec![2, 0, 1]);
+
+        let current = "ui_rev=2\nskin=deck\ntheme=midnight\nquick_slots=0,3,5\n";
+        let (skin2, theme2, slots2, migrated2) = parse_config_str(current);
+        assert!(!migrated2);
+        assert_eq!(skin2, Skin::Deck);
+        assert_eq!(theme2, GlassTheme::Midnight);
+        assert_eq!(slots2, vec![0, 3, 5]);
     }
 }
