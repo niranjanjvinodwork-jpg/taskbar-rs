@@ -365,24 +365,35 @@ fn look_config_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("TaskbarRS").join("look.cfg"))
 }
 
+const LOOK_CONFIG_REV: &str = "2";
+
 fn load_look_prefs() -> (Appearance, VisibilityMode, bool) {
-    let mut appearance = Appearance::LiquidGlass;
+    let mut appearance = Appearance::LiquidMist;
     let mut visibility = VisibilityMode::Intelligent;
     let mut shimmer = true;
+    let mut current_rev = false;
+    let mut had_file = false;
     if let Some(path) = look_config_path() {
-        if let Ok(content) = std::fs::read_to_string(path) {
+        if let Ok(content) = std::fs::read_to_string(&path) {
+            had_file = true;
             for line in content.lines() {
                 if let Some(v) = line.strip_prefix("appearance=") {
-                    let Ok(parsed) = v.parse();
+                    let Ok(parsed) = v.trim().parse();
                     appearance = parsed;
                 } else if let Some(v) = line.strip_prefix("visibility=") {
-                    let Ok(parsed) = v.parse();
+                    let Ok(parsed) = v.trim().parse();
                     visibility = parsed;
                 } else if let Some(v) = line.strip_prefix("shimmer=") {
                     shimmer = !matches!(v.trim(), "0" | "false" | "off");
+                } else if let Some(v) = line.strip_prefix("look_rev=") {
+                    current_rev = v.trim() == LOOK_CONFIG_REV;
                 }
             }
         }
+    }
+    if had_file && !current_rev {
+        appearance = Appearance::LiquidMist;
+        save_look_prefs(appearance, visibility, shimmer);
     }
     (appearance, visibility, shimmer)
 }
@@ -393,7 +404,7 @@ fn save_look_prefs(appearance: Appearance, visibility: VisibilityMode, shimmer: 
             let _ = std::fs::create_dir_all(parent);
         }
         let body = format!(
-            "appearance={}\nvisibility={}\nshimmer={}\n",
+            "look_rev={LOOK_CONFIG_REV}\nappearance={}\nvisibility={}\nshimmer={}\n",
             appearance.config_key(),
             visibility.config_key(),
             if shimmer { 1 } else { 0 }

@@ -234,7 +234,7 @@ impl MuellePalette {
             (Material::Standard, false) => (28, 28, 30, 176),
             (Material::Frosted, true) => (248, 250, 253, 206),
             (Material::Frosted, false) => (34, 38, 46, 206),
-            (Material::Clear, _) => (255, 255, 255, 36),
+            (Material::Clear, _) => (255, 255, 255, 16),
             // iOS Liquid Glass (Clear / Realistic): ultra-translucent seamless glass
             (Material::LiquidGlass, true) => (255, 255, 255, 18),
             // iOS Liquid Glass (Frosted / Natural): ultra-translucent airy tint
@@ -245,15 +245,15 @@ impl MuellePalette {
             (Material::Standard, false) => (34, 36, 42, 232),
             (Material::Frosted, true) => (246, 248, 252, 236),
             (Material::Frosted, false) => (36, 40, 48, 236),
-            (Material::Clear, _) => (255, 255, 255, 62),
+            (Material::Clear, _) => (255, 255, 255, 34),
             (Material::LiquidGlass, true) => (248, 252, 255, 36),
             (Material::LiquidGlass, false) => (228, 238, 252, 40),
         };
         let (sheen, rim) = match (material, light) {
-            (Material::Standard, _) => (38, [150, 40, 30, 105]),
-            (Material::Frosted, true) => (46, [190, 60, 50, 135]),
-            (Material::Frosted, false) => (30, [115, 35, 28, 90]),
-            (Material::Clear, _) => (78, [255, 110, 62, 245]),
+            (Material::Standard, _) => (18, [52, 26, 20, 48]),
+            (Material::Frosted, true) => (22, [64, 32, 24, 58]),
+            (Material::Frosted, false) => (18, [48, 24, 18, 44]),
+            (Material::Clear, _) => (12, [36, 22, 18, 42]),
             (Material::LiquidGlass, true) => (18, [46, 28, 22, 52]),
             (Material::LiquidGlass, false) => (16, [42, 26, 20, 48]),
         };
